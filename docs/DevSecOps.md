@@ -4935,6 +4935,138 @@ ou instance cloud. Job 1 = spécifique par famille ; Job 2 = **un seul fichier c
 
 ---
 
+## 62. Liens : physique (hard) vs symbolique
+
+Un **inode** = la structure qui contient les **données** d'un fichier ; un **nom** pointe vers un inode.
+
+| | Hard link (`ln a b`) | Lien symbolique (`ln -s a b`) |
+|---|---|---|
+| Nature | **2e nom** pour le même inode | fichier qui **pointe vers un chemin** |
+| Même inode ? | ✅ oui (même numéro) | ❌ non (inode distinct) |
+| Traverse les disques/FS | ❌ non (même filesystem) | ✅ oui |
+| Pointe vers un dossier | ❌ non | ✅ oui |
+| Se casse si la cible part | ❌ non | ⚠️ oui (lien mort) |
+| Visible (`ls -l` montre `→`) | ❌ non | ✅ oui |
+
+**Règles `ln` (ordre) :** `ln SOURCE NOUVEAU_NOM` — la **source doit exister**, le **nouveau nom ne doit pas**
+(sinon `File exists` ; `-f` écrase). Comme `cp`/`mv` : « DE → VERS ». On **ne crée pas** le 2e fichier avant.
+Le compteur de liens (après les permissions) = nombre de noms ; les données ne disparaissent qu'à **0**.
+
+**Usages réels :** le **symbolique domine** (`/boot/vmlinuz`, usr-merge, `systemctl enable`, nginx
+`sites-enabled`, `/etc/alternatives`, déploiement `current →`). Le **physique** sert surtout aux
+**sauvegardes dédupliquées** (rsync `--link-dest`, Time Machine).
+
+## 63. Déploiement & rollback
+
+### 63.1 Deux mondes
+
+| | Traditionnel (app sur VM) | Conteneurs (ton cas) |
+|---|---|---|
+| Une version = | un dossier `releases/xxx/` (copie complète) | une **image taguée** / **digest** |
+| Pointeur « version active » | **symlink** `current →` | le tag/digest promu |
+| Basculer | `ln -sfn releases/xxx current` | promotion par digest (ton `build-sign-publish.yml`) |
+| Où vivent les versions | **sur la VM** (on garde N releases, on purge) | dans le **registre** (GHCR) |
+
+`/opt` = convention FHS pour les apps déposées **hors** gestionnaire de paquets (le CI y copie les
+releases). Git versionne le **code**, le CI/CD **orchestre**, le symlink/digest fait la **bascule**.
+
+### 63.2 Rollback : jamais magique
+
+- **Manuel** : une commande (repointer le symlink / relancer l'ancien digest).
+- **Automatique** : exige un **health check** après déploiement **+** une logique de revert si échec
+  (script `if ! curl -f /health → revert`, ou orchestrateur : Kubernetes `rollout undo`, Argo Rollouts,
+  AWS CodeDeploy auto-rollback). Toujours un **script/config**, jamais automatique par défaut.
+
+## 64. Load balancer / reverse proxy : HAProxy
+
+Répartit le trafic entrant sur plusieurs serveurs backend, en vérifiant leur santé. Cousins : **Traefik**
+(intégration Docker), **nginx**. Structure de `haproxy.cfg` :
+
+| Bloc (mot-clé imposé) | Rôle |
+|---|---|
+| `global` | config du **processus** (user, logs, maxconn) |
+| `defaults` | valeurs communes (mode, timeouts) — évite la répétition (DRY) |
+| `frontend <nom>` | l'**entrée** (`bind *:80`) |
+| `backend <nom>` | le **pool** de serveurs + `balance` + health checks |
+| `listen <nom>` | frontend+backend combinés (ex. page stats) |
+
+Les **noms** (`http_front`, `web_backend`, `stats`) sont **libres** (mais cohérents entre `default_backend`
+et `backend`). `mode http` (web, lit les URL/headers) **ou** `mode tcp` (bases, chiffré, L4).
+
+**Health checks (lien avec le rollback §63.2) :**
+```
+backend web_backend
+    balance roundrobin
+    option httpchk
+    http-check send meth GET uri /health
+    http-check expect status 200
+    server web1 192.168.x.x:80 check
+    server web2 192.168.x.x:80 check
+```
+→ `GET /health` attend `200` ; un serveur qui échoue est **retiré automatiquement** de la rotation
+(résilience native). `balance roundrobin` = rotation ; autres : `leastconn`, `source`.
+
+**Sécuriser la page stats :** `bind 127.0.0.1:8404` (local seulement) + `stats auth user:pass`. Mot de passe
+**jamais en clair dans Git** (fichier gitignoré, ou hash via `userlist` + `openssl passwd -6`). Accès distant
+= **tunnel SSH** `ssh -L 8404:localhost:8404 user@bastion`. Appliquer : `haproxy -c -f cfg` (vérifier) puis
+`systemctl reload haproxy` (sans couper).
+
+**Logs (`log /dev/log local0`) :** `/dev/log` = socket syslog (modifiable, ex. serveur distant) ; `local0-7`
+= catégories libres ; niveau = `emerg>alert>crit>err>warning>notice>info>debug`. **4 timeouts** = 4 phases
+(connect / client idle / server / http-request anti-Slowloris).
+
+## 65. Gestion de fichiers : apt vs /opt, et le mythe /tmp
+
+### 65.1 `apt`/`dnf` (chemins gérés) vs `/opt` (dépôt manuel)
+
+| | `apt`/`dnf` | `/opt` |
+|---|---|---|
+| Qui décide les chemins | **le paquet** (fixe : `/usr`, `/etc`, `/var`) | **toi/ton script** |
+| Dossier courant compte ? | ❌ jamais | n'importe où si tu ne précises pas (`tar -C /opt`) |
+| Suivi / désinstall | base de données, `apt remove` | manuel (`rm -rf`) |
+
+`/opt` = convention pour les apps **hors** gestionnaire de paquets. Rien n'y va automatiquement.
+
+### 65.2 Le mythe `/tmp = RAM vidé au reboot` (souvent FAUX)
+
+Ça **dépend de la distro** (vérifier : `df -Th /tmp`) :
+- **Ubuntu 24.04** : `/tmp` = **dossier sur disque** (ext4), vidé par **systemd-tmpfiles** (règle `D /tmp ... 30d`) — pas la RAM.
+- **Debian 13 / Fedora / Arch** : `/tmp` = **tmpfs** (RAM) → vidé au reboot.
+- **AlmaLinux 10** : `/tmp` sur disque, règle `q ... 10d` (pas de `D`) → **survit au reboot**, purge >10j.
+
+Règles tmpfiles : `D` = vider au boot ; `q`/`Q` = ne pas vider ; `#` = désactivé ; `30d` = purge les vieux
+fichiers. **Ne jamais compter sur le reboot pour nettoyer** ; créer les temporaires avec **`mktemp`**
+(nom unique → anti-collision et anti-attaque par lien symbolique).
+
+## 66. Méthode : apprendre une config (HAProxy, nginx, systemd, k8s…)
+
+**Ne pas tout mémoriser.** Maîtriser **la structure** (les blocs + le flux) et **le rôle** de chaque bloc ;
+**chercher** le nom exact des options (`man`, doc officielle). Partir d'un **exemple officiel qui marche**
+et **adapter** (comme pour `partman`), jamais réécrire de mémoire. Distinguer **mot-clé imposé** vs
+**nom/valeur libres**. Valider (`haproxy -c`, `cloud-init schema`, `ksvalidator`) avant d'appliquer. Les
+options courantes rentrent **avec la pratique**. En certif (RHCSA/LFCS) et au travail : la **doc est dispo** —
+on teste la **logique**, pas la récitation.
+
+## 67. Debug réseau : « No route to host » intermittent (ARP flux)
+
+**Cas vécu (lab bastion) :** SSH et HAProxy voyaient les VM internes tantôt UP, tantôt `No route to host`
+(échec puis succès au retry). Les VM **n'étaient pas mortes** — connectivité **intermittente**.
+
+**Cause : plusieurs interfaces sur le MÊME réseau interne** (3 NIC sur `intnet`) → **ARP flux** : n'importe
+quelle interface répond aux requêtes ARP pour l'IP → le bastion apprend tantôt la bonne MAC, tantôt une
+mauvaise → connexion une fois sur deux.
+
+**Correctif :** garder **UNE seule interface** sur le réseau interne par VM privée (désactiver les doublons),
+reboot, vérifier `ping -c10 <ip>` = **0% de perte**. (Alternative avancée : `arp_ignore=1`, `arp_announce=2`.)
+
+**Leçons de diagnostic :**
+- `No route to host` **intermittent** = couche réseau/ARP, **pas** machine morte.
+- Lire le **type** d'erreur : `No route to host` (L2/ARP) ≠ `Connection refused` (rien n'écoute) ≠ `timeout`.
+- HAProxy « backend has no server available » n'est que le **messager** — la vraie cause est **en dessous**.
+- Dépendances en chaîne : SSH ↔ HAProxy ↔ réseau des VM.
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
