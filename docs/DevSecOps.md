@@ -5067,6 +5067,233 @@ reboot, vérifier `ping -c10 <ip>` = **0% de perte**. (Alternative avancée : `a
 
 ---
 
+## 68. Scalabilité vs Haute Disponibilité (HA) — et les couches
+
+### 68.1 Deux concepts distincts (souvent confondus)
+
+| Concept | But | Condition |
+|---|---|---|
+| **Scalabilité** | encaisser **plus de charge** | plusieurs instances (même OU différentes machines) |
+| **Haute dispo (HA)** | **survivre à une panne** | instances sur **machines séparées** (domaines de défaillance indépendants) |
+
+**Règle HA :** N serveurs ne donnent de la HA que s'ils sont sur des **machines/hôtes distincts**.
+Plusieurs IP sur **une seule VM** = **PAS de HA** (un crash tue tout) — c'est au mieux de la répartition,
+jamais de la disponibilité. Idéal : hôtes physiques, voire zones/datacenters différents. Un backend à
+**1 seul serveur** (ex. `static_backend`) n'est pas HA non plus.
+
+### 68.2 Les couches de redondance (ne pas confondre)
+
+| Mécanisme | Protège contre | Couche | Portée |
+|---|---|---|---|
+| **bond** (2 NIC) | panne d'une **carte/câble réseau** | L2 réseau | **1 machine** |
+| **bridge** | relie des interfaces (switch virtuel) | L2 réseau | 1 machine |
+| **load balancer** (HAProxy) | panne d'un **serveur entier** | L7 appli | **plusieurs machines** |
+
+→ **bond protège un câble, HAProxy protège un serveur.** « Plusieurs IP sur 1 VM » ne fait ni l'un ni
+l'autre (alias sur une machine unique = aucune redondance réelle).
+
+## 69. Sessions derrière un load balancer & HA
+
+Problème : un panier stocké **sur** un serveur web est perdu si les requêtes changent de serveur.
+
+| Solution | Panier perdu quand ? | HA ? |
+|---|---|---|
+| **Roundrobin seul** | à **chaque** requête | ❌ cassé pour un panier |
+| **Sticky sessions** (cookie `SERVERID`) | si le **serveur épinglé crashe** | ⚠️ partiel |
+| **Sessions externalisées** (Redis/DB partagé) ⭐ | **jamais** | ✅ vraie HA |
+
+**La vraie HA = serveurs applicatifs *stateless*** : aucun état personnel sur le serveur web → tout l'état
+dans un **magasin partagé** (Redis, base). N'importe quel serveur sert n'importe quelle requête ; si l'un
+crashe, un autre sert l'utilisateur **avec son panier intact**. ⚠️ Le magasin partagé devient le nouveau
+point unique de défaillance → il doit **lui-même être HA** (Redis Sentinel/Cluster, base répliquée).
+
+**Obligatoire en conteneurs/k8s** : les pods sont **éphémères** → on **doit** externaliser l'état.
+Question d'entretien classique : « sessions derrière un LB ? » → bonne réponse = **stateless + session
+store partagé HA**, pas « sticky sessions ».
+
+Sticky sessions HAProxy (compromis pragmatique, à utiliser en connaissant la limite) :
+```haproxy
+backend web_backend
+    balance roundrobin
+    cookie SERVERID insert indirect nocache
+    server web1 X.X.X.X:80 check cookie web1
+    server web2 X.X.X.X:80 check cookie web2
+```
+
+## 70. Routage par path & HAProxy manuel vs Ingress Controller
+
+### 70.1 Routage par URL (path-based) avec ACL
+
+```haproxy
+frontend http_front
+    bind *:80
+    acl is_api       path_beg /api
+    acl is_static    path_beg /static /images /css /js
+    acl valid_host   hdr(host) -i example.com www.example.com
+    http-request deny deny_status 400 unless valid_host   # whitelist Host obligatoire
+    use_backend api_backend    if is_api
+    use_backend static_backend if is_static
+    default_backend web_backend                            # fallback explicite
+```
+
+Un `backend` = un **pool de 1..N serveurs** ; on sépare par type pour **scaler/optimiser/isoler**
+indépendamment (API lourde = 3 serveurs, statique léger = 1). **Anti-patterns :** router sur `hdr(host)`
+sans whitelist (Host header attack) ; oublier `default_backend` ; ne pas normaliser les chemins
+(`/api/../admin`).
+
+### 70.2 VM traditionnel vs orchestrateur
+
+| | VM traditionnel (lab actuel) | k8s / Swarm / Docker |
+|---|---|---|
+| Qui route/load-balance | **HAProxy que tu configures** | **Ingress Controller** auto-configuré |
+| Config | `haproxy.cfg` à la main | YAML déclaratif + auto-découverte |
+| IP des serveurs | **fixes, écrites par toi** | **découvertes** (pods éphémères) |
+| Outil | HAProxy | **HAProxy-ingress** (adapté), **nginx-ingress**, ou **Traefik** |
+
+→ **HAProxy lui-même peut être utilisé** (version Ingress Controller qui génère sa config depuis
+l'orchestrateur), **ou** un équivalent (**Traefik** = roi en Docker/Swarm pour l'auto-découverte). Même
+métier (routage + LB), mode **dynamique**. L'équivalent k8s des ACL path = un objet **Ingress** (règles
+`path` en YAML). Comprendre HAProxy à la main = comprendre ce que Traefik/Ingress font automatiquement dessous.
+
+---
+
+## 71. Health checks : shallow vs deep, inter/fall/rise, probes k8s
+
+« Debout » ≠ « en bonne santé » : un serveur peut répondre alors que sa **DB est déconnectée** ou son
+**disque plein**. Un **check TCP** ne le voit pas.
+
+| Niveau | Vérifie | Détecte un serveur malade ? |
+|---|---|---|
+| TCP (`check` seul) | port ouvert | ❌ |
+| HTTP **shallow** (fichier statique `/health`) | le web répond 200 | ⚠️ partiel |
+| HTTP **deep** ⭐ | `/health` teste **DB + cache + disque** | ✅ |
+
+Un vrai `/health` est un **endpoint dynamique** (code) renvoyant **503** si une dépendance casse, pas un
+fichier `echo OK` (= shallow, suffisant en lab seulement).
+
+### Syntaxe HAProxy 3.x (l'ancienne `option httpchk GET ...` est obsolète)
+
+```haproxy
+backend web_backend
+    balance roundrobin
+    option httpchk
+    http-check send meth GET uri /health ver HTTP/1.1 hdr Host localhost
+    http-check expect status 200          # ou : http-check expect string "healthy"
+    server web1 X.X.X.X:80 check inter 5s fall 3 rise 2
+    server web2 X.X.X.X:80 check inter 5s fall 3 rise 2
+```
+
+### Paramètres anti-« flapping » (hystérésis)
+
+| Param | Rôle |
+|---|---|
+| `inter 5s` | vérifie toutes les 5 s |
+| `fall 3` | **3 échecs** consécutifs → DOWN (pas sur un seul hoquet) |
+| `rise 2` | **2 succès** consécutifs → UP (confirme la stabilité) |
+
+Seuils différents pour descendre/remonter = **stabilité** (évite un serveur qui clignote UP/DOWN).
+
+### Équivalent Kubernetes
+
+Même concept via les **probes** : **liveness** (faut-il **redémarrer** le pod ?) et **readiness**
+(peut-il **recevoir du trafic** ? = le health check du LB). Partout : vérifier la **vraie santé**, pas « le processus tourne ».
+
+---
+
+## 72. HTTPS/TLS sur HAProxy (terminaison, certificat, durcissement)
+
+### 72.1 SSL vs TLS
+
+**SSL** (Secure Sockets Layer) = ancien, **obsolète** (SSL 1/2/3 troués). **TLS** (Transport Layer
+Security) = le successeur moderne (TLS 1.2 / **1.3**). On dit « SSL » par habitude, mais on utilise **TLS**.
+
+### 72.2 Terminaison TLS vs pass-through
+
+| Mode | HAProxy fait quoi | Quand |
+|---|---|---|
+| **Terminaison** ⭐ | **déchiffre** le HTTPS, parle **HTTP** aux backends | le plus courant |
+| **Pass-through** | **ne déchiffre pas** (`mode tcp`), transmet le flux chiffré | backend gère son propre TLS (bout-en-bout) |
+
+**Terminaison** = 1 seul certificat à gérer, backends **allégés** (pas de CPU chiffrement), renouvellement
+**centralisé** (Let's Encrypt). HAProxy voit le contenu → peut router/ajouter des headers.
+
+```
+Client --HTTPS--> HAProxy (déchiffre) --HTTP--> web1/web2
+                         └─ ajoute X-Forwarded-Proto: https
+```
+
+### 72.3 Directives du frontend HTTPS
+
+```haproxy
+frontend http_front
+    bind *:443 ssl crt /etc/haproxy/certs/site.pem alpn h2,http/1.1
+    bind *:80
+    http-request redirect scheme https unless { ssl_fc }
+    http-request set-header X-Forwarded-Proto https if { ssl_fc }
+    default_backend web_backend
+```
+
+| Élément | Sens |
+|---|---|
+| `ssl crt <fichier.pem>` | active TLS + le **cert**ificat (cert+clé dans un `.pem`) |
+| `alpn h2,http/1.1` | négocie **HTTP/2** (h2) sinon **HTTP/1.1** pendant le handshake |
+| `ssl_fc` | « la connexion front est-elle en TLS ? » (client en HTTPS ?) |
+| `redirect scheme https unless { ssl_fc }` | force HTTP → HTTPS |
+| `X-Forwarded-Proto https` | dit au backend « l'origine était HTTPS » (HAProxy lui parle en HTTP clair) |
+
+### 72.4 Générer le certificat
+
+**Lab (auto-signé)** — pas d'intermédiaire ; le navigateur avertira (pas de CA de confiance) :
+```bash
+sudo mkdir -p /etc/haproxy/certs
+sudo openssl req -x509 -newkey rsa:2048 -nodes \
+  -keyout /tmp/site.key -out /tmp/site.crt -days 365 -subj "/CN=localhost"
+sudo bash -c 'cat /tmp/site.crt /tmp/site.key > /etc/haproxy/certs/site.pem'
+sudo chmod 600 /etc/haproxy/certs/site.pem
+```
+Options openssl : `req -x509` (auto-signé), `-newkey rsa:2048` (clé RSA 2048), **`-nodes`** (pas de
+passphrase, sinon HAProxy ne peut pas lire la clé), `-days 365`, `-subj "/CN=..."` (nom).
+**Prod** → **Let's Encrypt** (`certbot`, cert gratuit et reconnu).
+
+**Ordre du fichier PEM** : 1) cert du site 2) intermédiaire(s) 3) clé privée.
+```bash
+cat site.crt intermediate.crt site.key > site.pem   # vrai cert (chaîne complète)
+cat site.crt site.key > site.pem                     # auto-signé (pas d'intermédiaire)
+```
+L'**intermédiaire** relie le cert à la CA racine (les navigateurs ont besoin de toute la chaîne).
+
+### 72.5 Durcissement TLS (section `global`)
+
+```haproxy
+global
+    ssl-default-bind-options ssl-min-ver TLSv1.2 no-tls-tickets
+    ssl-default-bind-ciphersuites TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+    ssl-default-bind-ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384
+    ssl-default-bind-curves X25519:P-256:P-384
+```
+
+| Directive | Rôle |
+|---|---|
+| `ssl-min-ver TLSv1.2` | refuse TLS 1.0/1.1 (obsolètes) |
+| `no-tls-tickets` | renforce la **forward secrecy** |
+| `ciphersuites` | algos **TLS 1.3** (AES-GCM, ChaCha20) |
+| `ciphers` | algos **TLS 1.2** (`ECDHE` = forward secrecy) |
+| `curves` | courbes elliptiques sûres (X25519, P-256, P-384) |
+
+`bind` = côté **client** ; `server` = côté **backend** (seulement si re-chiffrement vers backends HTTPS).
+100 % clients modernes → `ssl-min-ver TLSv1.3`. Durcir = n'autoriser que le moderne (anti-rétrogradation).
+
+### 72.6 Appliquer (toujours valider avant)
+
+```bash
+sudo systemctl reset-failed haproxy      # si systemd a abandonné (5 essais)
+sudo haproxy -c -f /etc/haproxy/haproxy.cfg
+sudo systemctl start haproxy
+curl -k https://localhost/               # -k accepte l'auto-signé
+```
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
@@ -5087,6 +5314,20 @@ Documentations officielles, plus le guide de Stéphane Robert (signalé à part)
 - Debian preseed — guide officiel — https://www.debian.org/releases/stable/amd64/apb.en.html
 - Kickstart (RHEL) — documentation Red Hat — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/automatically_installing_rhel/index
 - cloud-init — documentation — https://cloudinit.readthedocs.io/
+
+### TLS / HTTPS / certificats
+- OpenSSL — req (génération de certificats) — https://docs.openssl.org/master/man1/openssl-req/
+- Let's Encrypt / certbot — https://certbot.eff.org/
+- Mozilla SSL Configuration Generator (suites recommandées) — https://ssl-config.mozilla.org/
+- HAProxy — SSL/TLS — https://www.haproxy.com/documentation/haproxy-configuration-tutorials/ssl-tls/
+
+### Load balancing, reverse proxy & Ingress
+- HAProxy — documentation officielle — https://docs.haproxy.org/
+- HAProxy — guide de configuration (3.2) — https://docs.haproxy.org/3.2/configuration.html
+- Traefik — documentation — https://doc.traefik.io/traefik/
+- Kubernetes — Ingress — https://kubernetes.io/docs/concepts/services-networking/ingress/
+- HAProxy Kubernetes Ingress Controller — https://www.haproxy.com/documentation/kubernetes-ingress/
+- nginx — reverse proxy / upstream — https://nginx.org/en/docs/http/ngx_http_upstream_module.html
 
 ### Vagrant
 - Vagrant — documentation officielle — https://developer.hashicorp.com/vagrant/docs
