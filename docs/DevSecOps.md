@@ -5294,6 +5294,76 @@ curl -k https://localhost/               # -k accepte l'auto-signé
 
 ---
 
+## 73. Durcir HAProxy : rate limiting, headers, blocage, métriques
+
+### 73.1 Rate limiting (anti-flood par IP)
+
+```haproxy
+stick-table type ip size 100k expire 30s store http_req_rate(10s)
+http-request track-sc0 src
+http-request deny deny_status 429 if { sc_http_req_rate(0) gt 50 }
+```
+- `stick-table` : table de compteurs par IP · `track-sc0 src` : compte par IP source.
+- Au-delà de 50 req / 10 s → **429 Too Many Requests**. Commencer **conservateur** (NAT d'entreprise = plusieurs users derrière une IP).
+
+### 73.2 Headers de sécurité (réponses)
+
+```haproxy
+http-response set-header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+http-response set-header X-Frame-Options "SAMEORIGIN"
+http-response set-header X-Content-Type-Options "nosniff"
+http-response set-header Content-Security-Policy "default-src 'self'; ..."
+```
+HSTS (force HTTPS), X-Frame-Options (anti-clickjacking), X-Content-Type-Options (anti MIME-sniffing), CSP (anti-XSS).
+
+### 73.3 Blocage path / IP
+
+```haproxy
+acl chemin_admin path_beg /admin
+http-request deny if chemin_admin
+acl blocked_ips src -f /etc/haproxy/blocked_ips.txt
+http-request deny if blocked_ips
+```
+Ordre des `http-request` = de haut en bas → mettre les **deny AVANT** le redirect. Blocage dynamique sans reload = socket admin (`socat`), puis reporter l'IP dans le fichier.
+
+### 73.4 ⚠️ LE piège : modif de config = `reload`, PAS `start`
+
+| Commande | Service déjà lancé |
+|---|---|
+| `systemctl start` | ❌ **aucun effet** (ne recharge rien) |
+| `systemctl reload` | ✅ valide + applique **sans couper** |
+| `systemctl restart` | ✅ applique (coupe brièvement) |
+
+**Symptôme vécu :** règles présentes dans le fichier mais inactives (`/admin` → 302 au lieu de 403, pas de headers) = config **jamais rechargée** (le process tournait sur l'ancienne). Réflexe : après CHAQUE édition → **`haproxy -c -f cfg`** puis **`systemctl reload`**.
+
+### 73.5 `haproxy -c` : WARNING ≠ ERROR
+
+- **`[ALERT]`** = erreur **fatale** → refuse de démarrer (ex. certificat manquant).
+- **`[WARNING]`** = avertissement **non bloquant** → la config **marche**.
+
+Exemples de warnings : `log-format` **et** `option httplog` ensemble (httplog écrase le format custom → en garder **un seul**) ; `log format ignored` sur un frontend en `no log` (inoffensif, voulu).
+
+**Quel format de log garder ?** `option httplog` = **standard, lisible** (⭐ lab) ; `log-format` JSON = **structuré, parsable** (prod avec agrégation Loki/ELK). Pour un lab : garder `option httplog`, supprimer la ligne `log-format`.
+
+### 73.6 Endpoint de métriques Prometheus
+
+```haproxy
+frontend prometheus
+    bind 192.168.x.x:8405        # IP INTERNE, jamais * ni l'IP NAT
+    http-request use-service prometheus-exporter if { path /metrics }
+    no log
+```
+Lier à l'**IP de l'interface interne** (les métriques révèlent la topologie → ne pas exposer). **Ne pas** ajouter `stats enable` (publierait la page stats sans auth). Prometheus scrape `http://192.168.x.x:8405/metrics`.
+
+**Trouver / vérifier l'IP d'écoute :**
+```bash
+ip a                       # repérer l'interface du réseau interne
+ss -tlnp | grep 8405       # Local Address = sur quelle IP ça écoute vraiment
+```
+`ss -tlnp` (tcp/listening/numérique/process) : `192.168.x.x:8405` = interne seulement ✅ ; `0.0.0.0:*` = toutes interfaces ⚠️ ; `127.0.0.1` = local seulement.
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
@@ -5314,6 +5384,13 @@ Documentations officielles, plus le guide de Stéphane Robert (signalé à part)
 - Debian preseed — guide officiel — https://www.debian.org/releases/stable/amd64/apb.en.html
 - Kickstart (RHEL) — documentation Red Hat — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/automatically_installing_rhel/index
 - cloud-init — documentation — https://cloudinit.readthedocs.io/
+
+### Durcissement HAProxy & monitoring
+- HAProxy — stick tables / rate limiting — https://www.haproxy.com/documentation/haproxy-configuration-tutorials/stick-tables/
+- HAProxy — exporter Prometheus (service interne) — https://www.haproxy.com/documentation/haproxy-configuration-tutorials/alerts-and-monitoring/prometheus/
+- Prometheus — documentation — https://prometheus.io/docs/
+- OWASP — Secure Headers Project — https://owasp.org/www-project-secure-headers/
+- MDN — Strict-Transport-Security (HSTS) — https://developer.mozilla.org/docs/Web/HTTP/Headers/Strict-Transport-Security
 
 ### TLS / HTTPS / certificats
 - OpenSSL — req (génération de certificats) — https://docs.openssl.org/master/man1/openssl-req/
