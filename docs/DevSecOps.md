@@ -5364,6 +5364,75 @@ ss -tlnp | grep 8405       # Local Address = sur quelle IP ça écoute vraiment
 
 ---
 
+## 74. Runbook HAProxy (exploitation & dépannage)
+
+### 74.1 Commandes du quotidien
+
+```bash
+sudo /usr/local/sbin/haproxy -c -V -f /etc/haproxy/haproxy.cfg   # valider (verbose), AVANT tout reload
+sudo systemctl reload haproxy        # recharger sans couper (hitless)
+sudo journalctl -u haproxy -f        # logs en temps réel
+sudo ss -tlnp | grep haproxy         # ports d'écoute (sudo obligatoire, voir 74.3)
+curl -v http://localhost/            # tester une requête (verbose)
+```
+
+### 74.2 `-c` vs reload (rappel) + socket master
+
+- `haproxy -c -V` = valide + affiche les détails. **Toujours avant un reload.**
+- La socket **admin** refuse `reload` (`Unknown command`). Le reload « à la main » passe par la socket
+  **master** (`echo "reload" | socat stdio /run/haproxy/master.sock`, nécessite `-S` au lancement).
+  → En pratique, **`systemctl reload`** suffit.
+
+### 74.3 ⚠️ `ss | grep haproxy` renvoie vide → manque `sudo`
+
+HAProxy tourne sous l'user `haproxy` (privilèges abandonnés). **Sans `sudo`, `ss -p` masque le nom du
+process** des sockets qui ne t'appartiennent pas → `grep haproxy` ne trouve rien (alors que ça écoute).
+Fix : **`sudo ss -tlnp | grep haproxy`**, ou grep par port : `ss -tlnp | grep -E ':80|:443|:8405'`.
+(Même principe que voir un process d'un autre user : détails = `sudo`.)
+
+### 74.4 Tableau de dépannage
+
+| Symptôme | Cause probable | Solution |
+|---|---|---|
+| `bind: cannot bind socket` | port déjà utilisé | `sudo ss -tlnp \| grep :<port>` |
+| `cannot bind (Permission denied) :80` | lancé sans root | laisser systemd lancer en root, `user/group` dans `global` abandonnent les droits |
+| `Unknown command: 'reload'` sur la socket | envoyé à `admin.sock` | socket **master** (`-S`) ou `systemctl reload` |
+| `haproxy: command not found` (sudo, RHEL) | `/usr/local/sbin` hors `secure_path` | chemin complet `/usr/local/sbin/haproxy` |
+| Serveur DOWN dans les stats | health check échoue | `/health` doit répondre **200** (cf. §51, §71) |
+| Pas de load balancing | un seul serveur UP | vérifier les health checks des autres |
+| Erreur **503** | tous les serveurs DOWN | connectivité réseau aux backends |
+| Cookie de session qui change | mauvaise config `cookie` | vérifier `cookie` sur chaque `server` |
+
+> `curl` code **`000`** = pas de réponse HTTP (TLS rejeté sans `-k`, connexion refusée, DNS…), pas un code HTTP (cf. §73).
+
+### 74.5 Socket d'administration (runtime API) — agir SANS reload
+
+Activer dans `global` :
+```haproxy
+global
+    stats socket /run/haproxy/admin.sock mode 660 level admin
+    stats timeout 30s
+```
+Opérations à chaud (sans toucher à la config ni recharger) :
+```bash
+echo "show stat"  | sudo socat stdio /run/haproxy/admin.sock   # état des backends
+echo "show sess"  | sudo socat stdio /run/haproxy/admin.sock   # sessions actives
+echo "disable server web_backend/web1" | sudo socat stdio /run/haproxy/admin.sock   # maintenance
+echo "enable server web_backend/web1"  | sudo socat stdio /run/haproxy/admin.sock   # réactiver
+```
+→ Idéal pour **maintenance / drain de connexions / debug** sans interruption. (La socket **admin** gère
+les serveurs/sessions ; le **reload** de config passe par la socket **master** ou `systemctl`, cf. §74.2.)
+
+### 74.6 Mode diagnostic (`-dD`)
+
+Config valide (`haproxy -c` passe) mais comportement bizarre → le mode diagnostic ajoute des
+avertissements sur les directives **suspectes ou obsolètes**, sans démarrer d'instance :
+```bash
+sudo /usr/local/sbin/haproxy -dD -c -f /etc/haproxy/haproxy.cfg
+```
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
