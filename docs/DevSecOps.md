@@ -5433,6 +5433,58 @@ sudo /usr/local/sbin/haproxy -dD -c -f /etc/haproxy/haproxy.cfg
 
 ---
 
+## 75. Systèmes de fichiers : classiques, union (Docker), CoW, spécialisés
+
+### 75.1 Les 3 familles
+
+| Famille | Exemples | CoW ? | Rôle |
+|---|---|---|---|
+| **Classiques** | ext4 (défaut Debian/Ubuntu), xfs (défaut RHEL) | ❌ | stocker des fichiers sur une partition (ton `/`) |
+| **Union (empilement)** | **OverlayFS** | ✅ (par couches) | socle des **images de conteneurs** |
+| **CoW natifs** | Btrfs (dans le noyau), ZFS (hors noyau) | ✅ (intégré) | snapshots/clones instantanés |
+
+### 75.2 Copy-on-write (CoW) : 2 sources
+
+**CoW = « ne copie pas tant qu'on n'écrit pas »** : données partagées ; à la 1ʳᵉ modif → copie privée du fichier changé.
+
+| Source du CoW | Qui le fournit | Marche sur |
+|---|---|---|
+| **Union** (OverlayFS) | le FS d'empilement **lui-même** | ext4/xfs (pas de CoW natif) |
+| **Natif** (Btrfs/ZFS) | **le FS lui-même** | si l'hôte est en Btrfs/ZFS |
+
+### 75.3 Docker : OverlayFS vs overlay2
+
+- **OverlayFS** = le FS d'empilement **du noyau** (la techno).
+- **overlay2** = le **pilote de stockage Docker** qui **utilise** OverlayFS (nom affiché par `docker info`).
+- → **Même chose, deux niveaux.** Le CoW de Docker vient de là, **par-dessus ext4/xfs** (pas besoin de Btrfs).
+
+```
+Docker → pilote overlay2 → OverlayFS (noyau) → ext4/xfs (hôte) → disque
+```
+Le pilote **dépend de l'hôte** : `overlay2` sur ext4/xfs (défaut, ~99%) ; `btrfs`/`zfs` seulement si l'hôte l'est.
+Vérifier : `docker info | grep -iE "storage driver|backing filesystem"`.
+
+### 75.4 Ce qu'on voit dans un conteneur
+
+Arbre Linux complet (`/etc`, `/bin`, `/usr`…) = **userland de l'IMAGE**, isolé par namespaces (≠ hôte).
+Mais le **NOYAU est partagé** avec l'hôte (différence clé conteneur vs VM).
+- `docker run debian cat /etc/os-release` → "Debian" (userland de l'image)
+- `docker run debian uname -r` → noyau de **l'hôte** (partagé)
+Dossiers spéciaux (hors image) : `/proc`,`/sys` (virtuels, noyau), `/dev` (minimal, injecté Docker), `/etc/hosts|resolv.conf` (réseau Docker).
+
+### 75.5 FS spécialisés
+
+| FS | Usage |
+|---|---|
+| **FAT32 / exFAT** | échange multi-OS (USB/SD) ; **FAT32 imposé pour l'ESP** (l'UEFI ne lit que ça, cf. §56/72) |
+| **tmpfs** | FS **en RAM**, volatil, pour `/tmp`, `/run` (cf. mythe `/tmp` §65) |
+| **F2FS** | optimisé **flash** (mobile, embarqué) |
+| **ZFS** | intégrité, snapshots, pools RAID-Z ; **hors noyau** (licence **CDDL** jugée incompatible GPL → module externe) |
+
+> Deux licences **libres** peuvent être **incompatibles entre elles** (ZFS CDDL vs noyau GPL) → ZFS reste hors du système standard ; Btrfs, lui, est **dans** le noyau.
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
@@ -5488,6 +5540,13 @@ Documentations officielles, plus le guide de Stéphane Robert (signalé à part)
 - AlmaLinux — site officiel — https://almalinux.org/
 - Rocky Linux — site officiel — https://rockylinux.org/
 - Red Hat — à propos de RHEL — https://www.redhat.com/en/technologies/linux-platforms/enterprise-linux
+
+### Systèmes de fichiers
+- Choisir un système de fichiers (Stéphane Robert) — https://www.stephane-robert.info/docs/admin-serveurs/linux/stockage/choisir-systeme-fichiers/
+- Docker — storage drivers (overlay2) — https://docs.docker.com/engine/storage/drivers/overlayfs-driver/
+- OverlayFS — doc noyau Linux — https://docs.kernel.org/filesystems/overlayfs.html
+- Btrfs — documentation — https://btrfs.readthedocs.io/
+- OpenZFS — https://openzfs.github.io/openzfs-docs/
 
 ### Partitionnement & LVM
 - LVM — documentation Red Hat (gestion du stockage) — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_and_managing_logical_volumes/index
