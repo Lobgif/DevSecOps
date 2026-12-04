@@ -5485,6 +5485,406 @@ Dossiers spéciaux (hors image) : `/proc`,`/sys` (virtuels, noyau), `/dev` (mini
 
 ---
 
+## 76. NFS : partage réseau, exports, le piège `no_subtree_check`, Swarm/K8s
+
+NFS (Network File System) = partager un dossier d'un serveur vers plusieurs clients, comme s'il était local. NFSv4.2 : **un seul port TCP 2049**, plus besoin de rpcbind/mountd/statd. Paquet : `nfs-kernel-server` (Debian/Ubuntu) **ou** `nfs-utils` (RHEL/Rocky/AlmaLinux, serveur **et** client).
+
+### 76.1 Exports (`/etc/exports`) et racine NFSv4
+
+Une racine (`fsid=0`) sert de point d'entrée ; les clients montent **relativement** à cette racine.
+
+```
+/srv/nfs         <RESEAU>/24(rw,sync,fsid=0,crossmnt,no_subtree_check)
+/srv/nfs/partage <RESEAU>/24(rw,sync,no_subtree_check,no_root_squash)
+/srv/nfs/projets <RESEAU>/24(ro,sync,no_subtree_check,all_squash)
+```
+→ `/srv/nfs/partage` se monte via `<IP_SERVEUR>:/partage` (relatif à `fsid=0`), **pas** `:/srv/nfs/partage`.
+Appliquer : `sudo exportfs -ra` · vérifier : `sudo exportfs -v`.
+
+| Option | Sens |
+|---|---|
+| `rw` / `ro` | lecture-écriture / lecture seule |
+| `sync` | écrit sur disque avant de répondre (toujours en prod) |
+| `fsid=0` | désigne la racine du pseudo-FS NFSv4 (**une seule** ligne) |
+| `root_squash` (défaut) | le root du client devient `nobody` (sécurité) |
+| `no_root_squash` | le root reste root (machines de confiance : Ansible…) |
+| `all_squash` | **tous** les utilisateurs deviennent `nobody` (partage public) |
+
+### 76.2 Le squash → propriétaire `nobody`
+
+Un fichier écrit affiché `nobody:nobody` côté serveur = **squash à l'œuvre** (voulu : un root client ne devient pas root serveur). Ce n'est **pas** un bug idmapd si les exports ont `root_squash`/`all_squash`.
+
+### 76.3 Piège de test : `tee` affiche TOUJOURS
+
+`echo x | sudo tee fichier` imprime `x` à l'écran **même si l'écriture échoue** (tee recopie stdin→stdout ; l'erreur part sur **stderr**). Donc l'affichage ne prouve **rien**.
+→ Tester une **interdiction** = vérifier le **résultat réel** + le **code retour** :
+```
+echo test | sudo tee /mnt/nfs-projets/x.txt ; echo "code=$?"
+```
+`code=0` = réussi ; `code≠0` + `Read-only file system` = refusé. (Même logique que `curl` sans `-k` → `000`, ou HAProxy non `reload`.)
+
+### 76.4 LE bug : `no_subtree_check` + même système de fichiers
+
+Observé : un partage **`ro`** laissait quand même écrire. Cause (documentée, man `exports`) :
+
+> `no_subtree_check` : le serveur vérifie seulement que le fichier est sur un **système de fichiers exporté**, pas dans le **sous-arbre exporté**.
+
+Si les 3 partages sont des **sous-dossiers du même système de fichiers** (ex. tout sur `/`), et que la racine `/srv/nfs` est exportée **`rw`** : écrire dans `projets` passe le test « le fichier est-il sur un FS exporté ? » → **oui via la racine `rw`** → autorisé. Le `ro` du *dossier* projets n'est jamais consulté.
+**Preuve** : les fichiers écrits via `no_root_squash` (partage) sortaient quand même `nobody:nobody` → ils étaient traités par les règles de **la racine** (`root_squash`), pas du sous-export.
+
+### 76.5 « Système de fichiers exporté » = un volume monté (pas un dossier)
+
+Pour NFS, « système de fichiers » = une **partition/volume formaté et monté** (une ligne `lsblk` avec `FSTYPE` + `MOUNTPOINT`), **pas** un répertoire. Si `findmnt /srv/nfs` ne renvoie rien → ce n'est pas un montage, juste un dossier de `/`. Tout `/srv/nfs/*` vit alors sur **un seul** volume → le `ro`/`rw` s'accroche au **volume**, qu'un parent `rw` écrase.
+
+### 76.6 Fix (lever l'ambiguïté)
+
+| Option | Comment | Portée |
+|---|---|---|
+| **`subtree_check`** | remplace `no_subtree_check` → le serveur vérifie le sous-arbre, le `ro` mord | garde la structure, mais perf/renommages fragiles |
+| **FS dédié** (bind mount ou **disque** séparé) | `mkfs.xfs /dev/sdX` + `mount … /srv/nfs/projets` → projets = son propre volume | **robuste, toutes distros** (méthode prod) |
+
+Avec un FS dédié, le test devient « le fichier est sur `sdX` ; `sdX` est exporté ? » → **oui, en `ro` seulement** → écriture refusée. Règle prod : **un export = un système de fichiers**.
+> Une config qui marche chez l'auteur d'un guide (ex. sur Ubuntu) peut **échouer ailleurs** (RHEL) : les exports imbriqués même-FS + `no_subtree_check` = comportement **dépendant du noyau**. Leçon : ne pas compter dessus.
+
+### 76.7 NFS pour Docker Swarm / Kubernetes (stockage partagé RWX)
+
+Besoin : derrière un load balancer, un fichier uploadé sur `web1` doit exister sur `web2` → **store partagé** (comme Redis pour les sessions, §69, mais pour les fichiers).
+
+- **Swarm** : volume NFS monté par chaque nœud.
+  ```
+  docker volume create --driver local --opt type=nfs \
+    --opt o=addr=<IP_SERVEUR>,rw,nfsvers=4 --opt device=:/partage data-partagee
+  ```
+- **Kubernetes** : PV/PVC en **`ReadWriteMany` (RWX)**.
+
+| accessMode | Sens | Techno |
+|---|---|---|
+| **RWO** (ReadWriteOnce) | 1 seul nœud | bloc (EBS, iSCSI, un disque) |
+| **ROX** (ReadOnlyMany) | plusieurs nœuds, lecture seule | configs/statique |
+| **RWX** (ReadWriteMany) | plusieurs nœuds lecture-écriture | **NFS**, EFS, CephFS |
+
+Le stockage **bloc** est **RWO** (un seul écrivain, sinon corruption — cf. iSCSI) ; **NFS = RWX natif**, d'où son usage quand plusieurs pods/nœuds écrivent le même dossier.
+⚠️ Pièges terrain : NFS = **SPOF** (serveur unique) → en prod, managé (**AWS EFS**, **Azure Files**, **GCP Filestore**) ou HA ; **jamais pour une base de données** (→ bloc RWO + réplication native) ; souvent remplacé par du **stockage objet (S3/MinIO)** pour les uploads.
+
+### 76.8 Identités : UID/GID numériques & idmapd
+
+NFS compare des **UID/GID numériques**, jamais des noms. Si `bob` = 1000 côté serveur et 1001 côté client → mauvais propriétaire. Deux approches : **synchroniser les UID/GID**, ou **idmapd** (traduit les noms).
+
+`/etc/idmapd.conf` :
+```
+[General]
+Domain = lab.local
+
+[Mapping]
+Nobody-User = nobody
+Nobody-Group = nobody
+```
+- **`Domain`** : on ne le **découvre pas**, on le **choisit** ; seule règle = **identique partout** (serveur + clients). Pas besoin d'un vrai domaine DNS (sauf Kerberos/AD). Lire celui en vigueur : **`nfsidmap -d`** (le lancer sur chaque machine pour comparer). Par défaut (non fixé), NFSv4 le devine du domaine DNS (`hostname -f`) → flou en lab → le fixer en dur.
+- **`Nobody-User`/`Nobody-Group`** : valeurs **locales à chaque distro** (c'est normal qu'elles diffèrent) — `nobody`/**`nobody`** sur AlmaLinux/RHEL (pas de `nogroup`), `nobody`/**`nogroup`** sur Debian/Ubuntu. Vérifier : `id nobody`, `getent group nobody nogroup`. Redémarrer : `sudo systemctl restart nfs-idmapd`.
+- **Nuance `sec=sys`** (sans Kerberos) : les noyaux récents passent souvent les **UID/GID numériques directement** → idmapd sert surtout à traduire des **noms** (et toujours en Kerberos). Un `nobody:nobody` dû au **squash** ne se corrige **pas** avec idmapd.
+
+### 76.9 Squash vs bug idmapd : comment distinguer (test décisif)
+
+Tous les fichiers en `nobody` ? Deux causes **très** différentes :
+
+| | **Squash** (voulu) | **Bug idmapd** |
+|---|---|---|
+| `ls` **local sur le serveur** | `nobody` (le fichier **est** nobody sur disque) | le **vrai** user (ex. `aya`) |
+| `ls` côté **client** | `nobody` | `nobody` |
+| Cause | `root_squash`/`all_squash` | `Domain` différent **ou** `nfs-idmapd` arrêté |
+| Correction | aucune (normal) | aligner `Domain`, relancer le service |
+
+→ **Le test qui tranche : regarder `ls` en LOCAL sur le serveur.** Si le fichier y est **déjà** `nobody`, c'est le **squash** (problème d'écriture, pas d'affichage). Le bug idmapd est un problème **d'affichage** : le serveur montre le vrai user, seul le client voit `nobody`.
+Indice bonus : un groupe affiché en **numéro brut** (`65534`) au lieu d'un nom = idmapd qui ne traduit pas ; un nom différent par distro (`nobody` vs `nogroup` pour le **même GID 65534**) = idmapd qui **marche**.
+Tester idmapd pour de vrai : écrire **en tant qu'utilisateur normal** (pas `sudo`) sur un export **sans squash**, l'utilisateur devant exister **des deux côtés** (idmapd mappe par **nom**) → le fichier doit garder ce nom, pas `nobody`.
+
+### 76.10 Remonter le partage : quand c'est utile (et quand c'est inutile)
+
+Le client **met en cache** les attributs (propriétaire) et les correspondances idmap → un changement n'apparaît pas en direct.
+
+| Tu as changé… | Démonter/remonter nécessaire ? |
+|---|---|
+| le `Domain` idmapd | ❌ non → `sudo nfsidmap -c` (vide le cache) suffit ; le cache attributs expire seul (`actimeo`) |
+| les **options d'export** serveur (`ro`/`rw`, squash, fsid) | ✅ oui → remontage propre, sinon le cache client **te trompe** (le piège `ro` du §76.4) |
+
+En **prod**, on évite l'`umount` (process actifs → `target is busy`) : on préfère `nfsidmap -c` ou laisser le cache expirer. Le démontage est surtout un **réflexe de lab**.
+
+### 76.11 Performances NFS : mesurer, puis régler (méthode en 3 temps)
+
+Règle d'or : **mesurer → changer UNE chose → re-mesurer**. Sans base, aucun gain n'est attribuable.
+
+**1) Benchmark de référence — côté CLIENT** (c'est l'expérience réelle du client) :
+```
+dd if=/dev/zero of=/mnt/nfs-partage/bench bs=1M count=100 oflag=direct   (écriture)
+dd if=/mnt/nfs-partage/bench of=/dev/null bs=1M iflag=direct             (lecture)
+```
+⚠️ Si client et serveur sont sur le **même hôte**, on mesure le **cache RAM**, pas le réseau. Bench réaliste = **client distant**, **jeu > RAM**, cache vidé : `echo 3 | sudo tee /proc/sys/vm/drop_caches`.
+
+**2) Tuning du montage — côté CLIENT** (les options de montage vivent côté client) :
+
+| Option | Rôle |
+|---|---|
+| `rsize=1048576` / `wsize=1048576` | blocs lus/écrits de 1 Mio → **moins d'allers-retours** réseau |
+| `noatime` | ne pas réécrire la date d'accès à chaque lecture (moins d'écritures) |
+| `nconnect=4` | **4 connexions TCP parallèles** (contourne la limite d'une seule, bridée par la latence) |
+| `_netdev` / `nofail` | attendre le réseau au boot / ne pas bloquer le démarrage si indisponible |
+
+**3) Tuning système (`sysctl`) — côté CLIENT ET SERVEUR** (une connexion TCP a 2 bouts) : agrandir les **tampons réseau** `net.core.rmem_max`/`wmem_max`.
+
+**Tampon (buffer)** = zone de RAM où les données **attendent** entre un côté rapide (réseau) et un côté lent (l'appli) — comme une **boîte aux lettres**. Plus elle est grande, moins l'émetteur fait de pauses → débit plus élevé. Loi : **débit ≈ taille du tampon ÷ latence** (produit bande-passante × délai). `rmem` = tampon de réception, `wmem` = tampon d'émission.
+
+## 77. `dd` : copie d'octets bas niveau (bench, images disque)
+
+`dd` copie des **octets bruts** d'une **entrée** vers une **sortie**, bloc par bloc. Le « copier-coller » bas niveau d'Unix.
+
+| Paramètre | Sens |
+|---|---|
+| **`if=`** | **i**nput **f**ile = d'où on **LIT** (entrée) |
+| **`of=`** | **o**utput **f**ile = où on **ÉCRIT** (sortie) |
+| `bs=1M` | **b**lock **s**ize = taille d'un bloc (1 Mio) |
+| `count=100` | nombre de blocs → 100 × 1 Mio = 100 Mio |
+| `oflag=direct` / `iflag=direct` | écriture/lecture **directe**, **contourne le cache RAM** (indispensable pour un vrai bench) |
+
+Fichiers spéciaux : **`/dev/zero`** = source infinie de zéros (générer des données) ; **`/dev/null`** = trou noir (jeter les données lues). Sortie `100+0 enregistrements` = 100 blocs complets, `+0` partiel.
+> ⚠️ Surnommé **« disk destroyer »** : `of=/dev/sda` **écrase le disque entier** sans confirmation. **Vérifier `of=` deux fois.**
+
+## 78. Bits, octets & caractères : encodage et compression
+
+| Unité | C'est quoi | Taille |
+|---|---|---|
+| **bit** | la plus petite info : **0 ou 1** | — |
+| **octet** (byte) | **8 bits** | 8 bits |
+| **caractère ASCII** (`A`) | **1 octet** | 8 bits |
+
+**Pourquoi pas 1 bit par lettre ?** Un bit = **2 possibilités** seulement (comme une question oui/non). Coder une lettre = la **distinguer parmi 100+ caractères** (alphabet + chiffres + ponctuation) → il faut ~7 bits. Chaque bit **double** les combinaisons : 2ⁿ (7 bits = 128 = tout l'ASCII).
+
+**Le « gaspillage » est réel** : l'ASCII d'origine tient sur **7 bits** ; le 8ᵉ et le calage sur l'octet = **confort matériel** (la mémoire s'adresse par octets, tout est multiple de 8).
+
+**L'alternative = la compression** : donner des codes **courts aux caractères fréquents**, longs aux rares = **codage de Huffman** (cœur de ZIP/gzip). ASCII = simple mais fixe ; compression = efficace mais complexe.
+
+⚠️ **UTF-8** : seuls les caractères simples (a–z, 0–9) = 1 octet. Accentués (`é` = 2 octets), emojis (😀 = 4 octets) = plus.
+Rappel stockage : 1 secteur = 512 octets = 512 lettres ASCII ; un bench `dd` de 100 Mio ≈ 100 millions de lettres.
+
+---
+
+## 79. NFS + Kerberos (`sec=krb5p`) de bout en bout : AlmaLinux (KDC+serveur) ↔ Ubuntu (client)
+
+Déploiement complet NFSv4 chiffré par Kerberos. Corrige `sec=sys` (confiance aveugle à l'UID, cf. §76) par un **ticket cryptographique** obligatoire. Testé bout en bout.
+
+### Architecture du lab
+
+| Rôle | OS | FQDN | IP | Interface / Zone |
+|---|---|---|---|---|
+| **KDC + serveur NFS** | AlmaLinux/RHEL | `rhel.lab.local` | `<IP_SERVEUR>` | `enp0s8` (zone `internal`) |
+| **Client NFS** | Ubuntu | `ubuntu.lab.local` | `<IP_CLIENT>` | réseau interne |
+| **Realm Kerberos** | — | `LAB.LOCAL` (toujours MAJUSCULES) | — | — |
+
+### Phase 1 — Étapes communes sur LES DEUX machines
+
+Kerberos exige une **résolution de noms directe ET inverse** parfaite et une **horloge synchronisée** (tolérance max 5 min).
+
+**1.1 Synchroniser l'horloge (NTP)**
+```
+sudo timedatectl set-ntp true
+timedatectl
+```
+`set-ntp true` : active la synchro automatique (chrony / systemd-timesyncd).
+
+**1.2 Résolution de noms dans `/etc/hosts` (sans écraser l'existant)**
+```
+sudo tee -a /etc/hosts << 'EOF'
+<IP_SERVEUR>   rhel.lab.local rhel
+<IP_CLIENT>    ubuntu.lab.local ubuntu
+EOF
+```
+`tee -a` = ajoute à la fin ; `<< 'EOF'` = here-document (injecte le bloc tel quel).
+🔀 **KDC 3ᵉ machine séparée** : ajoute aussi sa ligne (ex. `kdc.lab.local`) dans `/etc/hosts` sur **toutes** les machines.
+
+**1.3 Créer l'utilisateur Unix de test `aya`** (sans slash final sur le shell)
+```
+sudo useradd -m -s /bin/bash aya
+```
+`-m` crée `/home/aya` ; `-s /bin/bash` (pas `/bin/bash/` → `Not a directory`).
+
+### Phase 2 — Serveur `rhel.lab.local` (AlmaLinux/RHEL)
+
+**2.1 Nom d'hôte complet (FQDN)**
+```
+sudo hostnamectl set-hostname rhel.lab.local
+hostname -f
+```
+`hostname -f` doit renvoyer `rhel.lab.local` (Kerberos vérifie le FQDN).
+
+**2.2 Installer KDC + NFS (famille Red Hat)**
+```
+sudo dnf install -y krb5-server krb5-workstation nfs-utils
+```
+`krb5-server` = démons KDC (`krb5kdc`) + admin (`kadmind`) ; `krb5-workstation` = outils (`kinit`, `klist`, `kdestroy`, `kadmin`) ; `nfs-utils` = serveur/client NFS + démons GSS (`gssproxy`, `rpc.gssd`).
+🔀 **KDC 3ᵉ machine** : sur le serveur NFS, installer seulement `krb5-workstation nfs-utils` ; `krb5-server` uniquement sur le KDC dédié.
+
+**2.3 `/etc/krb5.conf` (conserver commentaires `#` et crypto-policies)**
+Sauvegarder puis **éditer** (`sudo vi`) — laisser `includedir /etc/krb5.conf.d/` intact, adapter les 3 blocs :
+```
+sudo cp /etc/krb5.conf /etc/krb5.conf.bak
+```
+```
+[libdefaults]
+    default_realm = LAB.LOCAL
+    dns_lookup_realm = false
+    dns_lookup_kdc = false
+
+[realms]
+    LAB.LOCAL = {
+        kdc = rhel.lab.local
+        admin_server = rhel.lab.local
+    }
+
+[domain_realm]
+    .lab.local = LAB.LOCAL
+    lab.local = LAB.LOCAL
+```
+🔀 **KDC 3ᵉ machine** : mettre le FQDN du KDC dans `kdc =` et `admin_server =`.
+
+**2.4 Configurer le KDC (`/var/kerberos/krb5kdc/`) et créer la base**
+Remplacer `EXAMPLE.COM` par `LAB.LOCAL` **sans effacer** les paramètres crypto système :
+```
+sudo sed -i 's@EXAMPLE\.COM@LAB.LOCAL@g' /var/kerberos/krb5kdc/kdc.conf /var/kerberos/krb5kdc/kadm5.acl
+sudo kdb5_util create -s -r LAB.LOCAL
+```
+`sed -i 's@…@…@g'` = remplace en place (séparateur `@`) ; `kdb5_util create -s -r` = crée la base du realm (`-r`) + le stash file (`-s`, mot de passe maître chiffré → démarrage auto au boot).
+🔀 **KDC 3ᵉ machine** : cette étape s'exécute **uniquement** sur le KDC.
+
+**2.5 Créer les principals et extraire la clé du service NFS** (KDC local → `kadmin.local`)
+```
+sudo kadmin.local -q "addprinc admin/admin@LAB.LOCAL"
+sudo kadmin.local -q "addprinc -randkey nfs/rhel.lab.local"
+sudo kadmin.local -q "ktadd -k /etc/krb5.keytab nfs/rhel.lab.local"
+sudo chmod 600 /etc/krb5.keytab
+```
+`admin/admin` = compte admin Kerberos (choisir un `<MOT_DE_PASSE>`) ; `-randkey` = clé aléatoire (service, pas de mot de passe humain) ; `ktadd` = exporte la clé dans `/etc/krb5.keytab` ; `chmod 600` = lecture root seule.
+🔀 **KDC 3ᵉ machine** : sur le serveur NFS, pas de `kadmin.local` → utiliser `kadmin` distant :
+```
+sudo kadmin -p admin/admin -q "addprinc -randkey nfs/rhel.lab.local"
+sudo kadmin -p admin/admin -q "ktadd -k /etc/krb5.keytab nfs/rhel.lab.local"
+sudo chmod 600 /etc/krb5.keytab
+```
+
+**2.6 Démarrer le KDC + ouvrir le pare-feu (zone `internal`)**
+Vérifier la zone active : `sudo firewall-cmd --get-active-zones`.
+```
+sudo systemctl enable --now krb5kdc kadmin
+sudo firewall-cmd --zone=internal --permanent --add-service=kerberos --add-service=kadmin --add-service=kpasswd --add-service=nfs
+sudo firewall-cmd --reload
+```
+`--zone=internal` indispensable si l'interface interne n'est pas en zone `public`.
+🔀 **KDC 3ᵉ machine** : ouvrir `kerberos`/`kadmin`/`kpasswd` sur le KDC ; seulement `nfs` sur le serveur NFS.
+
+**2.7 Exports NFSv4 chiffrés (`sec=krb5p`) avec `fsid` distincts**
+```
+sudo mkdir -p /srv/nfs/partage /srv/nfs/projets
+sudo chmod 777 /srv/nfs/partage
+sudo cp /etc/exports /etc/exports.bak
+
+sudo tee /etc/exports << 'EOF'
+# Exports NFSv4 sécurisés avec Kerberos (authentification + intégrité + chiffrement krb5p)
+/srv/nfs         <RESEAU>/24(rw,sync,fsid=0,crossmnt,no_subtree_check,sec=krb5p)
+/srv/nfs/partage <RESEAU>/24(rw,sync,fsid=1,no_subtree_check,no_root_squash,sec=krb5p)
+/srv/nfs/projets <RESEAU>/24(ro,sync,fsid=2,no_subtree_check,all_squash,sec=krb5p)
+EOF
+
+sudo exportfs -rav
+sudo systemctl enable --now nfs-server
+```
+`fsid=0` = racine virtuelle NFSv4 ; `fsid=1/2` = identités isolant `rw` (partage) et `ro` (projets) sur un même disque ; `sec=krb5p` = Kerberos + chiffrement (`p` = privacy) ; `exportfs -rav` = recharge tous les exports en verbeux.
+
+### Phase 3 — Client `ubuntu.lab.local` (Ubuntu)
+
+**3.1 FQDN**
+```
+sudo hostnamectl set-hostname ubuntu.lab.local
+hostname -f
+```
+
+**3.2 Installer client Kerberos + NFS (famille Debian/Ubuntu)**
+```
+sudo apt update
+sudo DEBIAN_FRONTEND=noninteractive apt install -y krb5-user nfs-common
+```
+`krb5-user` ≈ `krb5-workstation` ; `nfs-common` ≈ partie cliente de `nfs-utils` (`mount.nfs4`, `rpc.gssd`) ; `DEBIAN_FRONTEND=noninteractive` évite les fenêtres interactives.
+
+**3.3 `/etc/krb5.conf` sur Ubuntu**
+```
+sudo cp /etc/krb5.conf /etc/krb5.conf.bak
+sudo tee /etc/krb5.conf << 'EOF'
+[libdefaults]
+    default_realm = LAB.LOCAL
+    dns_lookup_realm = false
+    dns_lookup_kdc = false
+    ticket_lifetime = 24h
+    renew_lifetime = 7d
+    forwardable = true
+
+[realms]
+    LAB.LOCAL = {
+        kdc = rhel.lab.local
+        admin_server = rhel.lab.local
+    }
+
+[domain_realm]
+    .lab.local = LAB.LOCAL
+    lab.local = LAB.LOCAL
+EOF
+```
+
+**3.4 Clés machine du client (`host/` ET `nfs/`)** — via `kadmin` distant (mot de passe de `admin/admin`)
+```
+sudo kadmin -p admin/admin -q "addprinc -randkey host/ubuntu.lab.local"
+sudo kadmin -p admin/admin -q "addprinc -randkey nfs/ubuntu.lab.local"
+sudo kadmin -p admin/admin -q "ktadd -k /etc/krb5.keytab host/ubuntu.lab.local nfs/ubuntu.lab.local"
+sudo chmod 600 /etc/krb5.keytab
+```
+`host/` + `nfs/` permettent à `rpc.gssd` de négocier le montage Kerberos au boot sans mot de passe humain (le `nfs/` est le fallback si un montage échoue en `access denied`).
+
+**3.5 Monter en `sec=krb5p` + rendre permanent (`/etc/fstab`)**
+```
+sudo systemctl restart nfs-client.target
+sudo mkdir -p /mnt/nfs-partage /mnt/nfs-projets
+
+sudo mount -t nfs4 -o sec=krb5p rhel.lab.local:/partage /mnt/nfs-partage
+sudo mount -t nfs4 -o sec=krb5p rhel.lab.local:/projets /mnt/nfs-projets
+mount | grep nfs4
+```
+```
+sudo tee -a /etc/fstab << 'EOF'
+rhel.lab.local:/partage /mnt/nfs-partage nfs4 sec=krb5p,_netdev,nofail 0 0
+rhel.lab.local:/projets /mnt/nfs-projets nfs4 sec=krb5p,_netdev,nofail 0 0
+EOF
+sudo systemctl daemon-reload
+```
+`_netdev` = attendre le réseau avant de monter ; `nofail` = ne bloque pas le boot si le serveur est éteint.
+
+### Phase 4 — Validation de bout en bout (utilisateur `aya`)
+
+1) Sur le KDC, créer le compte Kerberos d'`aya` :
+```
+sudo kadmin.local -q "addprinc aya"
+```
+(ou `sudo kadmin -p admin/admin -q "addprinc aya"` si KDC 3ᵉ machine)
+
+2) Sur le client, prouver le blocage sans ticket puis l'accès après `kinit` :
+```
+sudo su - aya
+klist                        # aucun ticket
+ls /mnt/nfs-partage          # -> Permission refusée (bloqué par Kerberos)
+
+kinit aya                    # mot de passe Kerberos d'aya
+klist                        # -> krbtgt/LAB.LOCAL@LAB.LOCAL
+ls -la /mnt/nfs-partage      # -> accès accordé et chiffré
+```
+> C'est la preuve : en `sec=krb5p`, **sans ticket valide = aucun accès** (impossible de forger un UID comme en `sec=sys`), et tout le trafic est **chiffré**.
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
@@ -5771,6 +6171,39 @@ Documentations officielles, plus le guide de Stéphane Robert (signalé à part)
 - iproute2 par exemple (`ip link`, `ip route`, `ip addr`) — https://baturin.org/docs/iproute2/
 - nftables wiki (pare-feu Linux, remplace iptables) — https://wiki.nftables.org/wiki-nftables/index.php/Main_Page
 - Stéphane Robert — réseau Docker (bridge, overlay, macvlan, ipvlan, host, none) — https://blog.stephane-robert.info/docs/conteneurs/moteurs-conteneurs/docker/network/
+
+### NFS (exports, idmapd, Swarm/K8s)
+- Guide suivi — NFS (Stéphane Robert, non officiel) — https://www.stephane-robert.info/docs/services/stockage/nfs/
+- `exports(5)` (options `rw`/`ro`, `root_squash`, `subtree_check`, `fsid`, `crossmnt`) — https://man7.org/linux/man-pages/man5/exports.5.html
+- `exportfs(8)` (`-r`, `-a`, `-v`) — https://man7.org/linux/man-pages/man8/exportfs.8.html
+- `nfs(5)` (options de montage client, `nfsvers`) — https://man7.org/linux/man-pages/man5/nfs.5.html
+- `idmapd.conf(5)` (`Domain`, `Nobody-User/Group`) — https://man7.org/linux/man-pages/man5/idmapd.conf.5.html
+- `nfsidmap(8)` (lire le domaine NFSv4 effectif) — https://man7.org/linux/man-pages/man8/nfsidmap.8.html
+- Red Hat — déployer NFS — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_and_managing_networking/deploying-an-nfs-server_configuring-and-managing-networking
+- `docker volume create` (options NFS) — https://docs.docker.com/reference/cli/docker/volume/create/
+- Kubernetes — volume NFS — https://kubernetes.io/docs/concepts/storage/volumes/#nfs
+- Kubernetes CSI NFS driver — https://github.com/kubernetes-csi/csi-driver-nfs
+- Azure Files — https://learn.microsoft.com/azure/storage/files/storage-files-introduction
+
+### Kerberos (KDC, principals, keytab, NFS sec=krb5p)
+- MIT Kerberos — Installing the KDC (krb5.conf, kdc.conf, `kdb5_util create -s`, `kadmin.local`, `ktadd`) — https://web.mit.edu/kerberos/krb5-latest/doc/admin/install_kdc.html
+- MIT Kerberos — krb5.conf — https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/krb5_conf.html
+- MIT Kerberos — kdc.conf — https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/kdc_conf.html
+- MIT Kerberos — kadm5.acl (syntaxe ACL) — https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/kadm5_acl.html
+- Ubuntu Server — Install a Kerberos server — https://ubuntu.com/server/docs/how-to/kerberos/install-a-kerberos-server/
+- Ubuntu Server — NFS + Kerberos (client, `host/`/`nfs/`, `sec=krb5p`, `rpc-gssd`) — https://ubuntu.com/server/docs/how-to/networking/install-nfs/
+- Red Hat RHEL 10 — Deploying an NFS server — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/configuring_and_using_network_file_services/deploying-an-nfs-server
+- Red Hat RHEL 10 — Securing the NFS service — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/securing_networks/securing-the-nfs-service
+- `nfs.conf(5)` / tuning — options de montage (`rsize`, `wsize`, `nconnect`) — https://man7.org/linux/man-pages/man5/nfs.5.html
+- `dd(1)` — https://man7.org/linux/man-pages/man1/dd.1.html
+- `null(4)` / `zero` (fichiers spéciaux `/dev/null`, `/dev/zero`) — https://man7.org/linux/man-pages/man4/null.4.html
+- `sysctl` réseau noyau (`net.core.rmem_max`, `wmem_max`) — https://docs.kernel.org/admin-guide/sysctl/net.html
+
+### Encodage & représentation des données
+- ASCII (norme, table 7 bits) — https://www.rfc-editor.org/rfc/rfc20
+- UTF-8 (RFC 3629) — https://www.rfc-editor.org/rfc/rfc3629
+- Unicode (consortium) — https://home.unicode.org/
+- Codage de Huffman / compression (gzip, RFC 1951 DEFLATE) — https://www.rfc-editor.org/rfc/rfc1951
 
 ### Volumes partagés
 - Volumes Docker (options NFS/CIFS) — https://docs.docker.com/engine/storage/volumes/
