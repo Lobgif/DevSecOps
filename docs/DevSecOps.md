@@ -8,7 +8,10 @@ surtout le **pourquoi**. Tenu au fil de l'eau.
 > les fondations conteneur/OS/réseau/cloud avant l'automatisation (Ansible, CI/CD, K8s…).
 
 > **Règle de rangement**
-> - Par défaut, ce que je fais va **ici** (`docs/DevSecOps.md`).
+> - Par défaut, ce que je fais va **ici** (`docs/DevSecOps.md`) : Docker/conteneurs, Swarm/K8s,
+>   CI/CD, supply-chain, cloud, réseau, et les sujets transversaux.
+> - Les **labs OS / administration Linux** (systemd, utilisateurs, permissions, pare-feu, stockage/LVM,
+>   systèmes de fichiers, NFS, Kerberos, SSH, boot, VM) vont dans [`LINUX.md`](LINUX.md).
 > - Quand un message commence par **« projet : … »**, ça concerne FleetTrack et va dans
 >   [`configurations.md`](configurations.md).
 >
@@ -21,19 +24,68 @@ surtout le **pourquoi**. Tenu au fil de l'eau.
 
 ---
 
+
 ## Sommaire
 
-1. [Environnement Docker — WSL2 sans Docker Desktop](#1-environnement-docker--wsl2-sans-docker-desktop)
-2. [asdf — gestionnaire de versions d'outils](#2-asdf--gestionnaire-de-versions-doutils)
-3. [`wsl` ou `ssh` : entrer dans une machine](#3-wsl-ou-ssh--entrer-dans-une-machine)
-4. [Images multi-plateformes — `docker buildx`](#4-images-multi-plateformes--docker-buildx)
-5. [Artefacts OCI — un registre ne stocke pas que des images](#5-artefacts-oci--un-registre-ne-stocke-pas-que-des-images)
-6. [Concepts Docker — image, conteneur, couches, isolation](#6-concepts-docker--image-conteneur-couches-isolation)
-7. [autoheal — redémarrer les conteneurs « unhealthy »](#7-autoheal--redémarrer-les-conteneurs--unhealthy-)
-8. [Logs d'un conteneur : `docker logs` et les pilotes de logs](#8-logs-dun-conteneur--docker-logs-et-les-pilotes-de-logs)
-9. [`docker stats` : quelles colonnes surveiller, et pourquoi](#9-docker-stats--quelles-colonnes-surveiller-et-pourquoi)
-10. [PID 1 et les signaux : pourquoi `docker stop` met 10 secondes](#10-pid-1-et-les-signaux--pourquoi-docker-stop-met-10-secondes)
-11. [Ressources](#ressources)
+1. Environnement Docker — WSL2 sans Docker Desktop
+2. asdf — gestionnaire de versions d'outils
+3. `wsl` ou `ssh` : entrer dans une machine
+4. Images multi-plateformes — `docker buildx`
+5. Artefacts OCI — un registre ne stocke pas que des images
+6. Concepts Docker — image, conteneur, couches, isolation
+7. autoheal — redémarrer les conteneurs « unhealthy »
+8. Logs d'un conteneur : `docker logs` et les pilotes de logs
+9. `docker stats` : quelles colonnes surveiller, et pourquoi
+10. PID 1 et les signaux : pourquoi `docker stop` met 10 secondes
+11. User namespaces — opt-in, feature gates et Kubernetes
+12. Seccomp — profils et filtrage des syscalls
+13. Réseau Docker — bridge, NAT et isolation
+14. Protocoles réseau, adressage IP et calculs de sous-réseaux
+15. Docker standalone vs Docker Swarm — toutes les différences
+16. Réseau macvlan — conteneur avec une vraie IP sur le réseau physique
+17. Apprendre les réseaux hors Docker — plan et ressources
+18. Volumes partagés — entre services et entre clusters
+19. SSH : WSL ≠ Git Bash — deux environnements séparés
+20. Voir les adresses réseau par couche + `ss` + sockets
+21. L2 vs L3 et ipvlan (complète la section 16)
+22. Débugger méthodiquement : étude de cas WordPress + MySQL
+23. Registre d'images : bake, format de référence, GHCR
+24. Secrets Compose par fichier (`_FILE`) sans les pousser
+25. Réseaux Compose : qui doit parler à qui (moindre privilège)
+26. Quatre pièges d'images/versions (stack multi-services)
+27. Swarm, Raft, consensus et quorum
+28. Swarm sur AWS EC2 : le join qui échoue (Security Groups)
+29. Swarm `deploy` : replicated/global, HA stateful, placement, resources
+30. Déployer un stack sur un vrai Swarm : la série d'erreurs
+31. Les 4 couches de sécurité Linux d'un conteneur
+32. Rootless Docker : pourquoi, et rootful vs userns-remap vs rootless
+33. Rootless & userns-remap : limitations, quand les utiliser, et rollback
+34. Bonnes pratiques runtime : limiter ce qu'un conteneur compromis peut faire
+35. Audit CIS (docker-bench) : durcir le stack et prouver le avant/après
+36. Secrets de build (BuildKit `--mount=type=secret`)
+37. Signer ses images : cosign keyless
+38. Chiffrer des secrets au repos : SOPS + age
+39. Détecter les secrets gravés dans une image
+40. Socket proxy Docker : exposer l'API sans donner le démon
+41. cgroups v1 vs v2, et le driver (cgroupfs vs systemd)
+42. Seccomp : filtrer les appels système
+43. Builds multi-arch : QEMU vs runners natifs
+44. Où placer les contrôles dans la CI/CD (ordre + schéma)
+45. Pipeline CI consolidé : choix et décisions
+46. Nettoyer un co-auteur de l'historique Git
+47. Rendre un dépôt public propre (badges, release auto, hygiène)
+48. Chaîne de confiance : vérifier une ISO (GPG) ↔ vérifier une image (cosign)
+49. Déploiement & rollback
+50. Load balancer / reverse proxy : HAProxy
+51. Méthode : apprendre une config (HAProxy, nginx, systemd, k8s…)
+52. Debug réseau : « No route to host » intermittent (ARP flux)
+53. Scalabilité vs Haute Disponibilité (HA) — et les couches
+54. Sessions derrière un load balancer & HA
+55. Routage par path & HAProxy manuel vs Ingress Controller
+56. Health checks : shallow vs deep, inter/fall/rise, probes k8s
+57. HTTPS/TLS sur HAProxy (terminaison, certificat, durcissement)
+58. Durcir HAProxy : rate limiting, headers, blocage, métriques
+59. Runbook HAProxy (exploitation & dépannage)
 
 ---
 
@@ -2086,80 +2138,11 @@ chemin était défini dans le `~/.ssh/config` de l'autre shell.
 
 ---
 
-## 20. Clés SSH : emplacement, permissions, config, EC2
+## 20. Voir les adresses réseau par couche + `ss` + sockets
 
 **Date :** 2026-10-23
 
-### 20.1 Le piège de l'emplacement
-
-`ssh-keygen` sauve la clé **là où tu réponds au prompt**. Si tu tapes un nom seul
-(`id_ed25519_gitlab`) au lieu d'un chemin complet, la clé atterrit dans le **dossier
-courant**, pas dans `~/.ssh/`.
-
-```bash
-# ✅ chemin complet → va dans ~/.ssh/
-ssh-keygen -t ed25519 -C "mail@ex.com" -f ~/.ssh/id_ed25519_github
-```
-
-### 20.2 Permissions (et pourquoi)
-
-| Cible | Droits | Pourquoi |
-|---|---|---|
-| Dossier `~/.ssh/` | `700` (`rwx------`) | Un dossier a besoin de `x` pour qu'on « entre » dedans ; personne d'autre |
-| Clé **privée** | `600` (`rw-------`) | Secret absolu ; SSH **refuse** une clé privée trop ouverte |
-| Clé **publique** | `644` (`rw-r--r--`) | Faite pour être partagée, aucun risque |
-
-Lecture : chaque chiffre = `r(4)+w(2)+x(1)`, pour **propriétaire · groupe · autres**.
-
-### 20.3 Config multi-hôtes (`~/.ssh/config`)
-
-```
-Host gitlab.com
-    User git
-    IdentityFile ~/.ssh/id_ed25519_gitlab
-    IdentitiesOnly yes
-
-Host github.com
-    User git
-    IdentityFile ~/.ssh/id_ed25519_github
-    IdentitiesOnly yes
-```
-
-`IdentitiesOnly yes` force SSH à n'essayer **que** la clé indiquée pour cet hôte (évite
-le « Too many authentication failures » quand tu as plusieurs clés). ⚠️ Ne jamais éditer
-ce fichier avec `sudo` : il appartiendrait à root et SSH l'ignorerait.
-
-### 20.4 Se connecter à une VM EC2 (AWS)
-
-| Point | Détail |
-|---|---|
-| Clé | AWS fournit un `.pem` (clé privée) ; `chmod 400` obligatoire |
-| Utilisateur | `ubuntu` (Ubuntu), `ec2-user` (Amazon Linux), `admin`/`debian` (Debian) |
-| IP publique | Visible dans la console EC2 (**Public IPv4**) ; **change à chaque stop/start** |
-| IP fixe | Attacher une **Elastic IP** (gratuite tant qu'attachée à une instance active) |
-| Échec `Permission denied (publickey)` | Clé non fournie (`-i`), mauvaise clé, ou mauvais utilisateur |
-| Échec `timed out` | Security Group : port 22 fermé, ou instance stoppée |
-
-```bash
-ssh -i ~/.ssh/ma-cle.pem ubuntu@13.37.224.250
-```
-
-### 20.5 Copier une clé de Windows vers WSL
-
-```bash
-cp /mnt/c/Users/lahig/.ssh/<cle> ~/.ssh/ && chmod 600 ~/.ssh/<cle>
-```
-Voir [[docs-two-journals]] et la section 19 : WSL et Git Bash ont des `~/.ssh/` séparés.
-`gh` n'est pas installé dans WSL (il l'est côté Windows) → on peut appeler `gh.exe`
-depuis WSL, ou installer `gh` via le dépôt officiel.
-
----
-
-## 21. Voir les adresses réseau par couche + `ss` + sockets
-
-**Date :** 2026-10-23
-
-### 21.1 Modèle en couches
+### 20.1 Modèle en couches
 
 Sur une machine Windows+WSL+Docker, les réseaux sont **emboîtés** :
 ```
@@ -2179,7 +2162,7 @@ Windows (vraie machine)
 Lire `ip route` : la ligne `default via X dev eth0` = la sortie ; `src Y` = l'IP portée
 par la machine sur cette interface ; `linkdown` = bridge sans conteneur connecté.
 
-### 21.2 `ss -tlnp` : qu'est-ce qui écoute (= surface d'attaque)
+### 20.2 `ss -tlnp` : qu'est-ce qui écoute (= surface d'attaque)
 
 | Option | Rôle |
 |---|---|
@@ -2200,7 +2183,7 @@ Colonne décisive = **Local Address** :
 la file (backlog). Tout ce qui est en `0.0.0.0` est à questionner (NFS 2049, Swarm
 2377/7946… à restreindre par pare-feu).
 
-### 21.3 Socket ≠ réseau ≠ protocole
+### 20.3 Socket ≠ réseau ≠ protocole
 
 | Notion | Analogie téléphone | En vrai |
 |---|---|---|
@@ -2219,11 +2202,11 @@ HTTP dedans, le démon lit et répond. Qui peut écrire dessus = **root** sur la
 
 ---
 
-## 22. L2 vs L3 et ipvlan (complète la section 16)
+## 21. L2 vs L3 et ipvlan (complète la section 16)
 
 **Date :** 2026-10-23
 
-### 22.1 La notion
+### 21.1 La notion
 
 | | Couche 2 (L2) | Couche 3 (L3) |
 |---|---|---|
@@ -2236,7 +2219,7 @@ Règle : même sous-réseau → échange direct en L2 (ARP). Sous-réseaux diff�
 un routeur (L3). Preuve : `docker exec c ip neigh` (table ARP = L2) vs `ip route`
 (route par défaut = le routeur L3).
 
-### 22.2 macvlan vs ipvlan L2 vs ipvlan L3
+### 21.2 macvlan vs ipvlan L2 vs ipvlan L3
 
 | | macvlan | ipvlan L2 | ipvlan L3 |
 |---|---|---|---|
@@ -2261,14 +2244,14 @@ du bridge. Sur WSL, « hôte » = la VM WSL, pas Windows.
 
 ---
 
-## 23. Débugger méthodiquement : étude de cas WordPress + MySQL
+## 22. Débugger méthodiquement : étude de cas WordPress + MySQL
 
 **Date :** 2026-10-23
 
 Un WordPress Compose renvoyait *« Error establishing a database connection »* (HTTP 500).
 Méthode : **lire l'erreur exacte, éliminer les causes une par une avec des preuves.**
 
-### 23.1 Lire le message mysqli — chaque erreur a un sens précis
+### 22.1 Lire le message mysqli — chaque erreur a un sens précis
 
 | Erreur mysqli | Signification |
 |---|---|
@@ -2278,7 +2261,7 @@ Méthode : **lire l'erreur exacte, éliminer les causes une par une avec des pre
 | `Connection refused` | le nom résout, mais **rien n'écoute** sur le port par ce chemin |
 | `Can't connect` / timeout | réseau / pare-feu |
 
-### 23.2 Le piège socket ≠ TCP
+### 22.2 Le piège socket ≠ TCP
 
 `docker compose exec mysql mysql -uwordpress -p… -e "SELECT 1"` **passe** → mais via le
 **socket Unix local** du conteneur. Ça **ne prouve pas** que le port 3306 est joignable en
@@ -2287,7 +2270,7 @@ Méthode : **lire l'erreur exacte, éliminer les causes une par une avec des pre
 docker compose exec wordpress php -r '$m=@mysqli_connect("mysql","wordpress","PWD","wordpress"); echo $m?"OK\n":mysqli_connect_error()."\n";'
 ```
 
-### 23.3 Le vrai coupable : l'init MySQL ne se fait qu'une fois
+### 22.3 Le vrai coupable : l'init MySQL ne se fait qu'une fois
 
 MySQL (et Postgres, Mongo…) ne crée l'utilisateur / la base / le mot de passe qu'au
 **premier démarrage, sur un volume vide**. Preuve dans les logs :
@@ -2309,7 +2292,7 @@ docker compose up -d
 ⚠️ `down -v` ne supprime que les volumes **déclarés dans le compose actuel** ; les volumes
 d'un ancien fichier (`db` vs `db_data`) restent orphelins → `docker volume rm` à la main.
 
-### 23.4 La vraie correction : healthcheck + `service_healthy`
+### 22.4 La vraie correction : healthcheck + `service_healthy`
 
 `depends_on: - mysql` attend que mysql **démarre**, pas qu'il soit **prêt**. D'où un
 `Connection refused` au boot (l'app tente trop tôt, puis le navigateur garde le 500 en
@@ -2328,7 +2311,7 @@ cache).
         condition: service_healthy
 ```
 
-### 23.5 Ce qui ne change RIEN à la connexion (à savoir)
+### 22.5 Ce qui ne change RIEN à la connexion (à savoir)
 
 - `MYSQL_ROOT_PASSWORD` / `MYSQL_RANDOM_ROOT_PASSWORD` → concernent **root** ; WordPress se
   connecte en `wordpress`, pas root.
@@ -2336,11 +2319,11 @@ cache).
 
 ---
 
-## 24. Registre d'images : bake, format de référence, GHCR
+## 23. Registre d'images : bake, format de référence, GHCR
 
 **Date :** 2026-10-23
 
-### 24.1 `docker buildx bake` : `type=docker` vs `type=registry`
+### 23.1 `docker buildx bake` : `type=docker` vs `type=registry`
 
 | `output` | Effet |
 |---|---|
@@ -2351,7 +2334,7 @@ Conséquence : avec `type=docker`, Swarm avertit *« image could not be accessed
 registry »* car l'image n'est que locale → sur un cluster multi-nœuds, les autres nœuds
 ne peuvent pas la tirer. En Swarm, l'image **doit** vivre dans un registre.
 
-### 24.2 Format de référence : un seul `:tag`
+### 23.2 Format de référence : un seul `:tag`
 
 Erreur `invalid reference format` sur un cache :
 ```hcl
@@ -2360,7 +2343,7 @@ ref=${REGISTRY}/app:buildcache:${TAG}   # ghcr.io/lobgif/app:buildcache:dev → 
 Une référence OCI = `registre/namespace/nom:UN_seul_tag`. Corriger en mettant l'étiquette
 **dans** le tag : `app:buildcache-${TAG}` (= `buildcache-dev`, un seul tag) ✅.
 
-### 24.3 Pousser sur GHCR
+### 23.3 Pousser sur GHCR
 
 - Namespace = ton **compte GitHub** (`ghcr.io/lobgif`, pas l'email `lahigic`). On ne peut
   pousser que dans un compte/org qu'on possède.
@@ -2369,7 +2352,7 @@ Une référence OCI = `registre/namespace/nom:UN_seul_tag`. Corriger en mettant 
 - Vérifier sans navigateur : `docker buildx imagetools inspect ghcr.io/<compte>/<image>:<tag>`
   → s'il répond (archis + attestations SBOM/provenance), c'est publié.
 
-### 24.4 Pourquoi « je ne vois pas mon package »
+### 23.4 Pourquoi « je ne vois pas mon package »
 
 - Le package GHCR est **privé par défaut** → un visiteur **non connecté** (ou un autre
   compte) voit une page vide. Indice : le profil montre « Follow » / « Block or report user »
@@ -2382,11 +2365,11 @@ Une référence OCI = `registre/namespace/nom:UN_seul_tag`. Corriger en mettant 
 
 ---
 
-## 25. Secrets Compose par fichier (`_FILE`) sans les pousser
+## 24. Secrets Compose par fichier (`_FILE`) sans les pousser
 
 **Date :** 2026-10-23
 
-### 25.1 Le pattern `_FILE`
+### 24.1 Le pattern `_FILE`
 
 Les variables en `_FILE` disent à l'image de **lire le mot de passe dans un fichier**, pas
 dans une variable d'environnement en clair. Compose monte chaque fichier dans le conteneur
@@ -2419,7 +2402,7 @@ secrets:
 **Gain sécurité :** le mot de passe n'est plus en clair dans le `docker-compose.yml` ni
 visible dans `docker inspect` / l'environnement du conteneur (Shift Left).
 
-### 25.2 Où vivent les fichiers
+### 24.2 Où vivent les fichiers
 
 | | Sur la machine | Dans le dépôt |
 |---|---|---|
@@ -2429,7 +2412,7 @@ visible dans `docker inspect` / l'environnement du conteneur (Shift Left).
 
 Le dossier `secrets/` vit **à côté** du `docker-compose.yml`, en local.
 
-### 25.3 Créer les fichiers — deux pièges
+### 24.3 Créer les fichiers — deux pièges
 
 ```bash
 mkdir -p secrets
@@ -2443,7 +2426,7 @@ printf 'RootTresFort456'   > secrets/mysql_root_password.txt
 - ⚠️ `wordpress_db_password.txt` = `mysql_password.txt` (même mot de passe du même
   utilisateur `wordpress`, côté app et côté base).
 
-### 25.4 Ne jamais pousser les vrais secrets
+### 24.4 Ne jamais pousser les vrais secrets
 
 ```gitignore
 secrets/*.txt
@@ -2452,7 +2435,7 @@ secrets/*.txt
 → les `.example` (valeurs factices) partent dans le dépôt comme modèles, les vrais `.txt`
 restent locaux.
 
-### 25.5 Changer le mécanisme = volume à vider
+### 24.5 Changer le mécanisme = volume à vider
 
 Passer de `MYSQL_PASSWORD` à `MYSQL_PASSWORD_FILE` change la source du mot de passe. Si le
 volume existe déjà, il garde l'**ancien** → `Access denied`. Repartir d'un volume vide
@@ -2467,11 +2450,11 @@ docker compose down -v && docker compose up -d
 
 ---
 
-## 26. Réseaux Compose : qui doit parler à qui (moindre privilège)
+## 25. Réseaux Compose : qui doit parler à qui (moindre privilège)
 
 **Date :** 2026-10-23
 
-### 26.1 La règle absolue
+### 25.1 La règle absolue
 
 **Deux conteneurs ne peuvent communiquer que s'ils partagent au moins un réseau.**
 La bonne question pour chaque service : « avec qui a-t-il besoin de parler ? » → le mettre
@@ -2480,13 +2463,13 @@ sur le(s) réseau(x) qui couvre(nt) ces interlocuteurs, **et rien de plus** (moi
 Exemple de chaîne : `web → api → db`. `api` est au milieu → il lui faut un réseau commun
 avec `web` **et** un réseau commun avec `db`.
 
-### 26.2 « public » ≠ exposé à Internet
+### 25.2 « public » ≠ exposé à Internet
 
 Piège de nom : `public` et `internal` ne sont que **deux réseaux bridge**, les noms sont une
 **convention**. Mettre un service sur le réseau `public` ne l'expose **pas** au monde. Un
 conteneur n'est joignable de l'extérieur **que** s'il a `ports:` (publication sur l'hôte).
 
-### 26.3 Trois topologies valables pour `web → api → db`
+### 25.3 Trois topologies valables pour `web → api → db`
 
 ```
 Option A (simple) — api sur les deux
@@ -2507,9 +2490,9 @@ Option C (prod, reverse proxy) — le plus sûr
 | Apprentissage | Option A (direct, ça marche) |
 | Durcissement / prod | Option C (surface minimale, cf. agoraci + Traefik) |
 
-### 26.4 Grille de revue d'un compose (checklist)
+### 25.4 Grille de revue d'un compose (checklist)
 
-- [ ] **Secrets jamais commités** : `secrets/*.txt` dans `.gitignore`, seuls les `.example` versionnés (section 25).
+- [ ] **Secrets jamais commités** : `secrets/*.txt` dans `.gitignore`, seuls les `.example` versionnés (section 24).
 - [ ] **Réseaux cohérents** : chaque service partage un réseau avec ses interlocuteurs (sinon `Connection refused`).
 - [ ] **Base non exposée** : pas de `ports:` sur la DB si seule l'app la joint (elle passe par le réseau interne).
 - [ ] **Healthcheck compatible `_FILE`** : `${VAR}` est une interpolation **hôte** (vide si la valeur n'est qu'en secret) → lire `/run/secrets/<nom>` dans le conteneur.
@@ -2520,11 +2503,11 @@ Option C (prod, reverse proxy) — le plus sûr
 
 ---
 
-## 27. Quatre pièges d'images/versions (stack multi-services)
+## 26. Quatre pièges d'images/versions (stack multi-services)
 
 **Date :** 2026-10-23 (rencontrés en montant un stack Compose db+redis+rabbitmq+minio+api+web)
 
-### 27.1 MinIO : les images communautaires ont disparu
+### 26.1 MinIO : les images communautaires ont disparu
 
 `minio/minio` (Docker Hub) et `quay.io/minio/minio` ne sont **plus téléchargeables** (MinIO
 Inc a verrouillé la communauté en 2025). Symptôme : `pull access denied ... repository does
@@ -2537,7 +2520,7 @@ variables `MINIO_*`, même commande `server /data`). Épinglé :
 image: pgsty/silo:RELEASE.2026-09-16T00-00-00Z@sha256:635197cb9f36d01bee221d34d1c7d7960f6a95c48b0b6c01d99cd13bdae51a46
 ```
 
-### 27.2 RabbitMQ 4 : les variables `_FILE` ne marchent plus
+### 26.2 RabbitMQ 4 : les variables `_FILE` ne marchent plus
 
 `RABBITMQ_DEFAULT_USER_FILE` / `RABBITMQ_DEFAULT_PASS_FILE` sont **indisponibles depuis la
 3.9** → en v4 le conteneur **sort en erreur** (`deprecated environment variables detected`).
@@ -2562,7 +2545,7 @@ un `rabbitmq.conf` : **pas de duplication** du mot de passe (une seule source, l
 secrets lus aussi par l'app). Alternative officielle v4 : `rabbitmq.conf` avec `default_user`
 / `default_pass` dans `/etc/rabbitmq/rabbitmq.conf`.
 
-### 27.3 PostgreSQL 18 : monter `/var/lib/postgresql`, pas `/data`
+### 26.3 PostgreSQL 18 : monter `/var/lib/postgresql`, pas `/data`
 
 PG 18 range les données dans un sous-dossier par version majeure et attend le montage sur le
 **parent**. Monter `/var/lib/postgresql/data` (layout ≤ 17) → le conteneur **refuse de
@@ -2573,7 +2556,7 @@ volumes:
 ```
 Breaking change lié à la version → d'où l'importance de lire les notes de version d'une image.
 
-### 27.4 Contexte de build en monorepo
+### 26.4 Contexte de build en monorepo
 
 Un Dockerfile qui fait `COPY backend/…` (avec préfixe de dossier) a besoin que le **contexte
 englobe `backend/`** → le contexte est le **parent**, pas le dossier du service :
@@ -2586,7 +2569,7 @@ englobe `backend/`** → le contexte est le **parent**, pas le dossier du servic
 `context: ../backend` échoue (`"/backend": not found`) car le Dockerfile cherche un
 sous-dossier `backend/` qui n'existe pas dans ce contexte. Voir section 24 (contexte = boîte).
 
-### 27.5 Le fil conducteur
+### 26.5 Le fil conducteur
 
 Trois de ces quatre pièges sont des **breaking changes de version d'image** (MinIO retiré,
 RabbitMQ 4 sans `_FILE`, PG18 nouveau layout). La parade : épingler par **digest**, et lire
@@ -2595,11 +2578,11 @@ cause. Voir la méthode section 23.
 
 ---
 
-## 28. Swarm, Raft, consensus et quorum
+## 27. Swarm, Raft, consensus et quorum
 
 **Date :** 2026-10-24
 
-### 28.1 Rôles : managers, workers, leader, followers
+### 27.1 Rôles : managers, workers, leader, followers
 
 | Rôle | Fonction |
 |---|---|
@@ -2611,7 +2594,7 @@ cause. Voir la méthode section 23.
 Un manager peut aussi exécuter des tasks ; un worker ne décide jamais. On scale les
 **workers** librement (des centaines), mais pas les managers.
 
-### 28.2 Consensus, Raft, quorum
+### 27.2 Consensus, Raft, quorum
 
 Plusieurs managers doivent partager **le même état**. S'accorder malgré pannes/coupures =
 le **consensus**, résolu par l'algorithme **Raft**. Le **quorum** = nombre minimum de
@@ -2624,7 +2607,7 @@ quorum = (n / 2) + 1        (strictement plus de la moitié)
 le cluster en deux, un seul groupe peut atteindre la majorité → un seul décide → cohérence.
 Avec la moitié, les deux groupes décideraient → états contradictoires.
 
-### 28.3 Tolérance aux pannes et nombre impair
+### 27.3 Tolérance aux pannes et nombre impair
 
 ```
 pannes tolérées = n - quorum
@@ -2642,7 +2625,7 @@ pannes tolérées = n - quorum
 zéro bénéfice. **Toujours un nombre impair** (3 ou 5). Quorum perdu → cluster en **lecture
 seule** (les tasks continuent, mais plus aucune nouvelle décision).
 
-### 28.4 Pourquoi plus de managers ralentit les écritures
+### 27.4 Pourquoi plus de managers ralentit les écritures
 
 Chaque écriture (service create/update/scale, chaque statut de task…) doit obtenir le
 consensus : le **leader** réplique à **tous** les followers et attend la **majorité** d'acks.
@@ -2651,7 +2634,7 @@ plus de monde (goulot unique). Les écritures ne se répartissent pas (tout pass
 leader) → ajouter un manager **ralentit**, sans gagner en débit. D'où **3 ou 5**. Garder les
 managers **proches** (faible latence) car chaque écriture attend des acks sur le réseau.
 
-### 28.5 Élection du leader
+### 27.5 Élection du leader
 
 On ne choisit **pas** le leader, il est **élu** :
 1. **Minuteur aléatoire** (ex. 150–300 ms) remis à zéro à chaque heartbeat.
@@ -2669,7 +2652,7 @@ Le choix ne dépend **pas** de la puissance de la machine : juste **qui expire e
 majorité → nouveau terme, nouveaux minuteurs). Un manager **refuse de voter** s'il a déjà
 voté ce terme, si le journal du candidat est **en retard**, ou si le terme est plus vieux.
 
-### 28.6 Le journal (log) et « committed »
+### 27.6 Le journal (log) et « committed »
 
 Le **journal** = suite ordonnée, append-only, d'**entrées** = opérations d'état sérialisées :
 ```
@@ -2682,7 +2665,7 @@ Une entrée est **committed** quand **une majorité** de managers l'a dans son j
 tout le monde). Le leader avance alors son `commitIndex`, applique l'entrée, et le signale
 aux followers (heartbeat). « Committed » = durable même si le leader meurt.
 
-### 28.7 RPC, gRPC, AppendEntries, le terme
+### 27.7 RPC, gRPC, AppendEntries, le terme
 
 - **RPC** (*Remote Procedure Call*) = appeler une fonction qui s'exécute sur une **autre
   machine** comme si elle était locale. Orienté **action** (≠ REST orienté ressource).
@@ -2695,7 +2678,7 @@ aux followers (heartbeat). « Committed » = durable même si le leader meurt.
   **plus grand** vu → on devient follower ; un terme **plus petit** reçu → rejeté. C'est ce
   qui détecte un vieux leader revenu et empêche les deux leaders.
 
-### 28.8 Flux complet d'une décision (`docker service scale web=4`)
+### 27.8 Flux complet d'une décision (`docker service scale web=4`)
 
 ```
 toi → API (un manager) → [redirige vers le LEADER]
@@ -2708,7 +2691,7 @@ toi → API (un manager) → [redirige vers le LEADER]
   [boucle de réconciliation : compare désiré vs réel en continu → auto-réparation]
 ```
 
-### 28.9 Ce qu'on peut réellement observer
+### 27.9 Ce qu'on peut réellement observer
 
 Raft est **interne** : Docker n'expose **ni les votes ni le journal brut** (stocké chiffré
 dans `/var/lib/docker/swarm/raft/`). On observe les **résultats** :
@@ -2723,11 +2706,11 @@ Pour *voir* Raft en action : la visualisation interactive (voir Ressources).
 
 ---
 
-## 29. Swarm sur AWS EC2 : le join qui échoue (Security Groups)
+## 28. Swarm sur AWS EC2 : le join qui échoue (Security Groups)
 
 **Date :** 2026-10-25
 
-### 29.1 Le vocabulaire AWS (ce qu'il faut comprendre)
+### 28.1 Le vocabulaire AWS (ce qu'il faut comprendre)
 
 | Terme | Signification |
 |---|---|
@@ -2743,7 +2726,7 @@ Pour *voir* Raft en action : la visualisation interactive (voir Ressources).
 | **Key pair** | La clé SSH (`.pem`) associée à l'instance au lancement |
 | **Région / AZ** | Zone géographique / datacenter ; la HA répartit sur plusieurs AZ |
 
-### 29.2 Le problème
+### 28.2 Le problème
 
 `docker swarm join --token … <ip>:2377` → `Timeout was reached before node joined`, puis
 `docker info` montre :
@@ -2757,7 +2740,7 @@ Swarm: error
 tenté d'ouvrir la connexion gRPC vers le manager sur **2377** mais n'y est **jamais arrivé**.
 Catégorie = **joignabilité réseau**. `Node Address: 172.31.7.80` = IP privée du VPC.
 
-### 29.3 La cause
+### 28.3 La cause
 
 Le **Security Group** (pare-feu AWS) n'autorisait que le port **22** (SSH). Les ports Swarm
 étaient **bloqués** :
@@ -2768,7 +2751,7 @@ Le **Security Group** (pare-feu AWS) n'autorisait que le port **22** (SSH). Les 
 | **7946/TCP+UDP** | découverte entre nœuds | tous |
 | **4789/UDP** | trafic overlay | tous |
 
-### 29.4 La correction — un SG dédié attaché à tous les nœuds
+### 28.4 La correction — un SG dédié attaché à tous les nœuds
 
 Idée clé : une instance peut porter **plusieurs SG** (les règles **s'additionnent**). On crée
 **un** SG `swarm-cluster` et on l'attache aux 3 nœuds.
@@ -2793,13 +2776,13 @@ Idée clé : une instance peut porter **plusieurs SG** (les règles **s'addition
    Change security groups → ajouter `swarm-cluster` (garder le SG SSH). **À faire sur chaque
    nœud** (le SG est par instance).
 
-### 29.5 Pourquoi Source = le VPC et pas `0.0.0.0/0`
+### 28.5 Pourquoi Source = le VPC et pas `0.0.0.0/0`
 
 `0.0.0.0/0` = tout Internet. Le port **2377** donne le **contrôle du cluster** → jamais
 public (même logique que « ne jamais ouvrir 2375 »). Source = `172.31.0.0/16` = seules les
 machines **de ton VPC** se parlent sur ces ports.
 
-### 29.6 Notion clé : le SG est **stateful**
+### 28.6 Notion clé : le SG est **stateful**
 
 Un Security Group est **à états** : quand une connexion **entrante** est autorisée, la
 **réponse** repart automatiquement (pas besoin d'ouvrir les deux sens). **Mais** toute
@@ -2807,7 +2790,7 @@ connexion que l'instance **initie** (sortante) a besoin d'une règle **outbound*
 supprimer l'outbound `All → 0.0.0.0/0` empêche les pulls d'images **et** le worker de
 contacter le manager. Avec plusieurs SG, c'est l'**union** des règles qui compte.
 
-### 29.7 Vérifier et rejoindre
+### 28.7 Vérifier et rejoindre
 
 ```bash
 # depuis le worker : le port est-il ouvert maintenant ?
@@ -2830,11 +2813,11 @@ montre déjà `Swarm: active`.
 
 ---
 
-## 30. Swarm `deploy` : replicated/global, HA stateful, placement, resources
+## 29. Swarm `deploy` : replicated/global, HA stateful, placement, resources
 
 **Date :** 2026-10-25
 
-### 30.1 replicated vs global
+### 29.1 replicated vs global
 
 | | replicated (défaut) | global |
 |---|---|---|
@@ -2844,7 +2827,7 @@ montre déjà `Swarm: active`.
 Question à se poser : « ça doit tourner **sur chaque** nœud ? » → **global**. « Je veux juste
 N copies ? » → **replicated**. « C'est une base de données ? » → **replicated: 1** + placement.
 
-### 30.2 Qui a des replicas dans un vrai stack
+### 29.2 Qui a des replicas dans un vrai stack
 
 | Service | Type | Mode | Pourquoi |
 |---|---|---|---|
@@ -2855,7 +2838,7 @@ N copies ? » → **replicated**. « C'est une base de données ? » → **repli
 | minio | stateful | 1 (ou distribué 4+) | mode distribué MinIO |
 | node-exporter, cadvisor, agent logs | agent | **global** | collectent les données **de chaque** nœud |
 
-### 30.3 HA des services stateful = clustering natif, PAS des replicas Swarm
+### 29.3 HA des services stateful = clustering natif, PAS des replicas Swarm
 
 `replicas: 3` = 3 copies **indépendantes** qui ne se connaissent pas, chacune ses données →
 incohérence/corruption. Le clustering exige que les instances **se coordonnent** → c'est une
@@ -2871,7 +2854,7 @@ fonctionnalité **du logiciel**, pas de Swarm.
 → Swarm replicas = **stateless uniquement**. Le stateful se cluster **dans le logiciel**, ou
 part sur un **service managé**.
 
-### 30.4 placement : où tourne une task
+### 29.4 placement : où tourne une task
 
 ```yaml
 placement:
@@ -2888,7 +2871,7 @@ placement:
 volume local vit sur **un seul** nœud ; sans épinglage, une reprogrammation sur un autre nœud
 ne retrouve pas les données. Alternatives : stockage **partagé** (NFS/Ceph) ou clustering natif.
 
-### 30.5 update_config / rollback_config (rolling update)
+### 29.5 update_config / rollback_config (rolling update)
 
 ```yaml
 update_config:
@@ -2901,7 +2884,7 @@ update_config:
 rollback_config:          # mêmes champs, pour le retour arrière
 ```
 
-### 30.6 resources : plafonds, réservations, et comment dimensionner
+### 29.6 resources : plafonds, réservations, et comment dimensionner
 
 ```yaml
 resources:
@@ -2930,7 +2913,7 @@ resources:
 Règle : toujours mettre des **limits** en prod (un conteneur qui fuit ne doit pas tuer le nœud).
 Plus tard, Prometheus/Grafana donne l'historique pour affiner.
 
-### 30.7 Référence rapide de toutes les clés `deploy`
+### 29.7 Référence rapide de toutes les clés `deploy`
 
 | Clé | Rôle |
 |---|---|
@@ -2946,7 +2929,7 @@ Plus tard, Prometheus/Grafana donne l'historique pour affiner.
 
 ---
 
-## 31. Déployer un stack sur un vrai Swarm : la série d'erreurs
+## 30. Déployer un stack sur un vrai Swarm : la série d'erreurs
 
 **Date :** 2026-10-25
 
@@ -2954,7 +2937,7 @@ Déployer avec `docker stack deploy` un fichier conçu pour `docker compose up` 
 deux n'ont **pas le même jeu de fonctionnalités**. Voici la chaîne d'erreurs rencontrée et
 corrigée, une par une (méthode : lire l'erreur exacte → corriger).
 
-### 31.1 La grille compose up ≠ stack deploy
+### 30.1 La grille compose up ≠ stack deploy
 
 | Élément | `docker compose up` (1 hôte) | `docker stack deploy` (Swarm) |
 |---|---|---|
@@ -2967,7 +2950,7 @@ corrigée, une par une (méthode : lire l'erreur exacte → corriger).
 | réseau | `bridge` (local) | **`overlay`** (requis) |
 | secrets | `file:` lit le fichier local | souvent `external` + `docker secret create` |
 
-### 31.2 La chaîne d'erreurs (cause → correctif)
+### 30.2 La chaîne d'erreurs (cause → correctif)
 
 | Erreur | Cause | Correctif |
 |---|---|---|
@@ -2978,7 +2961,7 @@ corrigée, une par une (méthode : lire l'erreur exacte → corriger).
 | overlay mis, mais **même** erreur | un réseau **bridge** nommé `jamakan_internal` **existait déjà** → réutilisé à cause du `name:` explicite | `docker network rm jamakan_internal jamakan_public` puis redéployer |
 | `error from registry: unauthorized` | images GHCR **privées** → les nœuds ne peuvent pas les tirer | `docker login ghcr.io` sur le manager **+** `docker stack deploy --with-registry-auth` (ou rendre les packages publics) |
 
-### 31.3 Les points clés
+### 30.3 Les points clés
 
 - **Secrets externes en Swarm** : `printf 'valeur' | docker secret create nom -` sur le manager
   (Raft store, chiffré, distribué), puis `external: true` dans le stack. Les secrets ne voyagent
@@ -2990,7 +2973,7 @@ corrigée, une par une (méthode : lire l'erreur exacte → corriger).
 - **Migrations** : `pre_start` interdit en Swarm → service `migrate` en `mode: replicated-job`
   (tourne une fois). `depends_on` ignoré → l'app doit réessayer, ou on lance le job d'abord.
 
-### 31.4 Piège connexe : fins de ligne CRLF/LF (WSL ↔ Windows)
+### 30.4 Piège connexe : fins de ligne CRLF/LF (WSL ↔ Windows)
 
 Un dépôt sur `/mnt/c` manipulé par **deux git** (WSL et Windows) aux réglages `core.autocrlf`
 différents fait apparaître **tous les fichiers comme « modified »** sans aucun vrai changement
@@ -3004,14 +2987,14 @@ Puis `git add --renormalize . && git commit`, et rematérialiser l'arbre (`git r
 
 ---
 
-## 32. Les 4 couches de sécurité Linux d'un conteneur
+## 31. Les 4 couches de sécurité Linux d'un conteneur
 
 **Date :** 2026-11-01
 
 Capabilities, seccomp, AppArmor et SELinux contrôlent chacun **un axe différent** et se
 **superposent** (défense en profondeur). Ils ne font **pas** la même chose.
 
-### 32.1 Les 4, par axe de contrôle
+### 31.1 Les 4, par axe de contrôle
 
 | Mécanisme | Contrôle **quoi** | Granularité | Analogie |
 |---|---|---|---|
@@ -3026,7 +3009,7 @@ Capabilities, seccomp, AppArmor et SELinux contrôlent chacun **un axe différen
 - **AppArmor** : LSM (Linux Security Module) basé sur les **chemins** — surtout Ubuntu/Debian.
 - **SELinux** : l'**autre** LSM, basé sur des **étiquettes** (labels) — surtout RHEL/Fedora.
 
-### 32.2 Pourquoi les empiler (défense en profondeur)
+### 31.2 Pourquoi les empiler (défense en profondeur)
 
 Une action doit passer **TOUTES** les couches :
 ```
@@ -3039,7 +3022,7 @@ Si **une seule** refuse → bloqué. Même si une couche est contournée, les au
 **Pourquoi** : aucune couche n'est parfaite ; les empiler réduit le risque qu'une faille
 unique suffise à compromettre l'hôte.
 
-### 32.3 AppArmor et SELinux sont **exclusifs**
+### 31.3 AppArmor et SELinux sont **exclusifs**
 
 Une machine utilise **l'un OU l'autre**, jamais les deux :
 
@@ -3050,7 +3033,7 @@ Une machine utilise **l'un OU l'autre**, jamais les deux :
 
 Capabilities et seccomp, eux, sont **toujours** là (fonctions natives du noyau).
 
-### 32.4 Ce qu'il faut vraiment faire (par priorité)
+### 31.4 Ce qu'il faut vraiment faire (par priorité)
 
 | Mécanisme | Action pratique |
 |---|---|
@@ -3062,7 +3045,7 @@ Capabilities et seccomp, eux, sont **toujours** là (fonctions natives du noyau)
 docker run --cap-drop ALL --cap-add NET_BIND_SERVICE nginx   # tout retirer, rajouter le minimum
 ```
 
-### 32.5 Piège WSL : AppArmor absent
+### 31.5 Piège WSL : AppArmor absent
 
 Sur **WSL2** (noyau Microsoft), AppArmor n'est **pas** actif par défaut → `sudo aa-status`
 répond « apparmor not present » et le conteneur a un `AppArmorProfile` **vide**. Ce n'est pas
@@ -3082,11 +3065,11 @@ sudo aa-status
 
 ---
 
-## 33. Rootless Docker : pourquoi, et rootful vs userns-remap vs rootless
+## 32. Rootless Docker : pourquoi, et rootful vs userns-remap vs rootless
 
 **Date :** 2026-11-01
 
-### 33.1 Le but : limiter le rayon de dégâts
+### 32.1 Le but : limiter le rayon de dégâts
 
 Docker **normal** tourne en **root** → si le démon est compromis, ou si un conteneur
 **s'évade**, ou via le socket (`docker` = root), l'attaquant obtient **root sur l'hôte**.
@@ -3104,7 +3087,7 @@ appliqué à Docker lui-même.
 Exemple : une évasion de conteneur en rootful → lecture de `/etc/shadow`, backdoor système.
 En rootless → l'attaquant est ton user non-privilégié → **contenu**.
 
-### 33.2 Les 3 modes
+### 32.2 Les 3 modes
 
 | Mode | Le **démon** tourne en | `root` conteneur = `root` hôte ? | Compatibilité |
 |---|---|---|---|
@@ -3118,7 +3101,7 @@ En rootless → l'attaquant est ton user non-privilégié → **contenu**.
   compatibilité du démon root tout en isolant les conteneurs.
 - **Rootless** : **démon ET conteneurs** non-root. Le plus sûr, mais le moins compatible.
 
-### 33.3 Prérequis (rootless)
+### 32.3 Prérequis (rootless)
 
 - Paquet **`uidmap`** (fournit `newuidmap`/`newgidmap`).
 - **`/etc/subuid` et `/etc/subgid`** : une plage de **≥ 65 536** UIDs/GIDs subordonnés pour le
@@ -3131,7 +3114,7 @@ sudo apt install -y uidmap dbus-user-session docker-ce-rootless-extras
 grep ^$(whoami): /etc/subuid /etc/subgid        # doit être non vide
 ```
 
-### 33.4 Installer sans casser le Docker root existant
+### 32.4 Installer sans casser le Docker root existant
 
 Si un démon root tourne déjà (ex. avec un Swarm), **ne pas** le désactiver → utiliser `--force` :
 ```bash
@@ -3148,14 +3131,14 @@ docker context use rootless     # parler au rootless
 docker context use default      # revenir au Docker root
 ```
 
-### 33.5 Trade-offs et piège WSL
+### 32.5 Trade-offs et piège WSL
 
 - Rootless sacrifie de la compatibilité : ports < 1024, certains modes réseau, **limites de
   ressources** (délégation cgroup v2 requise), Swarm/overlay plus délicats, perfs réseau moindres.
 - **WSL** : cgroup **hybride** → la délégation cgroup v2 peut manquer → rootless sans limites de
   ressources, voire bancal. Le voir marcher se fait mieux sur une **vraie VM / EC2**.
 
-### 33.6 À retenir
+### 32.6 À retenir
 
 Comprendre le **pourquoi** (réduire le rayon de dégâts) et les **3 modes** compte plus que de
 l'installer en WSL. En prod, le durcissement passe par **userns-remap** (bon compromis) ou
@@ -3163,7 +3146,7 @@ l'installer en WSL. En prod, le durcissement passe par **userns-remap** (bon com
 
 ---
 
-## 34. Rootless & userns-remap : limitations, quand les utiliser, et rollback
+## 33. Rootless & userns-remap : limitations, quand les utiliser, et rollback
 
 **Date :** 2026-11-01
 
@@ -3171,7 +3154,7 @@ Suite de la section 33, avec les **limitations concrètes**, le **cas des ports 
 **arbre de décision**, et la **procédure pour revenir en arrière** sans casser le Swarm.
 Illustré par une vraie session de TP (rootless + userns-remap installés, testés, puis annulés).
 
-### 34.1 Les limitations du rootless, avec exemples et contre-exemples
+### 33.1 Les limitations du rootless, avec exemples et contre-exemples
 
 | Limitation | Pourquoi | Exemple qui casse | Contre-exemple qui marche |
 |---|---|---|---|
@@ -3185,7 +3168,7 @@ Le fil rouge : **rootless retire des pouvoirs root** → tout ce qui *exige* roo
 devient impossible. Pour une appli web classique (écoute sur un port haut, pas de device,
 pas de `--privileged`), aucune de ces limites ne gêne.
 
-### 34.2 Le cas des ports bas en détail
+### 33.2 Le cas des ports bas en détail
 
 Le noyau réserve les ports **< 1024** à root (`net.ipv4.ip_unprivileged_port_start = 1024`).
 Le démon rootless n'étant pas root, il ne peut pas publier dessus. **Trois sorties :**
@@ -3204,7 +3187,7 @@ sudo sysctl net.ipv4.ip_unprivileged_port_start=80
 
 Préférer la **1** : on met un reverse-proxy / load-balancer devant, qui lui écoute sur 80/443.
 
-### 34.3 Quand utiliser rootless (arbre de décision)
+### 33.3 Quand utiliser rootless (arbre de décision)
 
 | Contexte | Choix |
 |---|---|
@@ -3214,10 +3197,10 @@ Préférer la **1** : on met un reverse-proxy / load-balancer devant, qui lui é
 | **Besoin de compatibilité max** (Swarm, overlay, ports < 1024) | **userns-remap** → bon compromis |
 | **Prod critique** | **Empiler les couches** (seccomp + capabilities + AppArmor/SELinux + userns/rootless), et pour une vraie isolation : **Kubernetes + Kata Containers** (chaque pod dans une micro-VM) |
 
-Rootless **seul** ne suffit pas en prod critique : c'est **une** couche parmi les 4 (section 32),
+Rootless **seul** ne suffit pas en prod critique : c'est **une** couche parmi les 4 (section 31),
 pas une solution magique.
 
-### 34.4 Revenir en arrière proprement
+### 33.4 Revenir en arrière proprement
 
 Ordre : d'abord le **rootless** (démon séparé), puis **userns-remap** (réglage du rootful).
 
@@ -3253,14 +3236,14 @@ Points clés observés :
 - Les conteneurs lancés **pendant** que userns était actif restent dans `/var/lib/docker/<uid>.<gid>/`
   et ne reviennent pas : c'étaient des jetables, c'est voulu.
 
-### 34.5 À retenir
+### 33.5 À retenir
 
 Les limitations du rootless découlent toutes du même fait : **le démon n'est plus root**.
 Pour apprendre, on installe/teste/désinstalle **isolément** et on revient à un état connu
 (un seul démon rootful + Swarm). En prod, rootless ou userns-remap est **une couche** à
 empiler avec les autres, pas une fin en soi.
 
-### 34.6 Correction (2026-11-02) : userns-remap MARCHE en WSL
+### 33.6 Correction (2026-11-02) : userns-remap MARCHE en WSL
 
 Contrairement à ce qui avait été supposé, **userns-remap fonctionne en WSL2** (le noyau
 supporte les user namespaces). Vérifié : `docker run alpine sleep 3600` puis `ps -o uid,cmd -C sleep`
@@ -3287,7 +3270,7 @@ c'est juste un changement de sous-dossier. `data-root` dit **où** stocker, user
 
 ---
 
-## 35. Bonnes pratiques runtime : limiter ce qu'un conteneur compromis peut faire
+## 34. Bonnes pratiques runtime : limiter ce qu'un conteneur compromis peut faire
 
 **Date :** 2026-11-01
 
@@ -3296,7 +3279,7 @@ pas ce que fait l'appli ; ils **plafonnent les dégâts** si un process est comp
 sur le disque, gagner des privilèges, épuiser les ressources. Chacun se teste par un **échec
 volontaire**, puis se règle au plus juste. Complément des couches des sections 32-34.
 
-### 35.1 `--read-only` : filesystem en lecture seule
+### 34.1 `--read-only` : filesystem en lecture seule
 
 Gèle tout le système de fichiers → un attaquant ne peut plus **déposer** de malware ni modifier
 un binaire. On casse l'étape de **persistance**.
@@ -3333,7 +3316,7 @@ services:
       - /var/run
 ```
 
-### 35.2 `no-new-privileges` : bloquer l'escalade par setuid
+### 34.2 `no-new-privileges` : bloquer l'escalade par setuid
 
 **Binaire setuid** = exécutable qui tourne avec les droits de **son propriétaire** (ex. `sudo`,
 `passwd` → root), pas de celui qui le lance. C'est une voie classique d'escalade : un setuid-root
@@ -3354,7 +3337,7 @@ docker run --security-opt no-new-privileges:true myapp:1.0.0
 { "no-new-privileges": true }
 ```
 
-### 35.3 `--pids-limit` : contrer la fork bomb
+### 34.3 `--pids-limit` : contrer la fork bomb
 
 Plafonne le **nombre de process** du conteneur. Chaque `fork()` au-delà → refusé
 (`Resource temporarily unavailable`, EAGAIN).
@@ -3383,13 +3366,13 @@ services:
     pids_limit: 30
 ```
 
-### 35.4 `--memory` / `--cpus` : épuisement RAM/CPU
+### 34.4 `--memory` / `--cpus` : épuisement RAM/CPU
 
 Même logique : un conteneur qui fuit en RAM ou sature le CPU ne doit pas affamer l'hôte.
 `--memory 256m` (le process est OOM-killed au-delà), `--cpus 1.5` (plafond CPU). En Swarm, voir
-`deploy.resources.limits` (section 30).
+`deploy.resources.limits` (section 29).
 
-### 35.5 À retenir
+### 34.5 À retenir
 
 | Réglage runtime | Contre quoi |
 |---|---|
@@ -3404,14 +3387,14 @@ les dégâts ? » — on réduit le **blast radius**.
 
 ---
 
-## 36. Audit CIS (docker-bench) : durcir le stack et prouver le avant/après
+## 35. Audit CIS (docker-bench) : durcir le stack et prouver le avant/après
 
 **Date :** 2026-11-01
 
 Mise en pratique des sections 32-35 sur la vraie stack Swarm (api/web/db/redis/rabbitmq/minio).
 Boucle complète attendue d'un pipeline sécurisé : **auditer → durcir → ré-auditer → preuve chiffrée**.
 
-### 36.1 docker-bench-security
+### 35.1 docker-bench-security
 
 Outil qui audite l'hôte Docker contre le **CIS Docker Benchmark** (référentiel de durcissement).
 Le nom `docker-bench-security` **nu n'est pas sur un registre** → soit on le construit, soit on
@@ -3424,14 +3407,14 @@ sudo sh docker-bench-security.sh
 Le score n'est **pas sur 100** : **+1 par `[PASS]`, −1 par `[WARN]`**, 0 pour INFO/NOTE. Proche de 0
 = machine non durcie. L'intérêt n'est pas le chiffre mais la **liste d'actions**.
 
-### 36.2 Lire le rapport : bruit vs réel (contexte WSL)
+### 35.2 Lire le rapport : bruit vs réel (contexte WSL)
 
 À ignorer (limites WSL / non applicable) : `blkio throttle`, `cgroup v1 deprecated`, beaucoup de
 `File not found` (WSL ne range pas Docker comme une distro systemd), AppArmor/SELinux absents,
 auditing hôte (auditd). À traiter : les checks runtime des sections 4-5-7 (user, read-only,
 limites, healthcheck, overlay chiffré, auto-lock).
 
-### 36.3 Ce qui a été appliqué au stack (et ce qui a été écarté)
+### 35.3 Ce qui a été appliqué au stack (et ce qui a été écarté)
 
 Appliqué (sûr, fort impact), via `deploy.resources` et clés container-level :
 
@@ -3463,7 +3446,7 @@ Pièges rencontrés :
   les officielles gèrent déjà leur non-root.
 - **`read_only` sur le stateful** (db/redis/rabbitmq/minio) : ils écrivent leurs données.
 
-### 36.4 Fichier prod vs fichier dev (limites WSL)
+### 35.4 Fichier prod vs fichier dev (limites WSL)
 
 Deux incompatibilités WSL ont imposé un **`stack-dev.yaml`** distinct du `stack.yaml` cible :
 
@@ -3475,7 +3458,7 @@ Deux incompatibilités WSL ont imposé un **`stack-dev.yaml`** distinct du `stac
 Le durcissement (resources, read_only, pids) est **identique** dans les deux. Même logique que
 AppArmor/cgroup : certaines mesures ne se valident que sur une **vraie VM / EC2**.
 
-### 36.5 Autres pièges de déploiement observés
+### 35.5 Autres pièges de déploiement observés
 
 - **Secret mal créé** : `printf "postgres_user" | docker secret create ppostgres_ser -` → nom
   (`ppostgres_ser`) ET contenu (« postgres_user » littéral) faux. Le **nom** = l'étiquette
@@ -3489,7 +3472,7 @@ AppArmor/cgroup : certaines mesures ne se valident que sur une **vraie VM / EC2*
   `docker swarm init --advertise-addr eth0`, puis **recréer secrets + labels** (perdus avec le
   Swarm). Réflexe : `docker node ls` avant tout déploiement.
 
-### 36.6 Le résultat : preuve avant/après
+### 35.6 Le résultat : preuve avant/après
 
 | | Avant | Après |
 |---|---|---|
@@ -3502,14 +3485,14 @@ WARN restants = **choix assumés** (stateful en R/W et root, overlay non chiffr�
 **durcissement hôte** hors périmètre conteneur (auditd). Savoir **justifier** chaque WARN restant
 vaut autant que le score.
 
-### 36.7 À retenir
+### 35.7 À retenir
 
 La valeur n'est pas « zéro WARN » (impossible et inutile) mais la **démarche** : auditer, durcir
 l'actionnable, ré-auditer, et **argumenter** ce qui reste. Le `-2 → 12` est la preuve concrète.
 
 ---
 
-## 37. Secrets de build (BuildKit `--mount=type=secret`)
+## 36. Secrets de build (BuildKit `--mount=type=secret`)
 
 **Date :** 2026-11-02
 
@@ -3517,7 +3500,7 @@ Problème : installer des paquets **privés** au build (registre interne, token)
 le secret dans l'image. `COPY pip.conf` → le token reste dans une couche = fuite. La solution :
 le secret est monté **seulement pendant le `RUN`**, jamais dans une couche finale.
 
-### 37.1 Les trois noms indépendants
+### 36.1 Les trois noms indépendants
 
 ```
 # terminal
@@ -3535,7 +3518,7 @@ RUN --mount=type=secret,id=pip_conf,target=/etc/pip.conf pip install ...
 `src` et `target` n'ont **aucun** rapport : seul `id` fait le pont. `supp.txt` → `/etc/pip.conf`
 fonctionne car l'`id` correspond.
 
-### 37.2 target : automatique vs manuel
+### 36.2 target : automatique vs manuel
 
 Le `target` est libre, mais pour que le secret **serve** :
 - soit on le pose **là où l'outil lit tout seul** (`/etc/pip.conf` pour pip) → le **format** doit
@@ -3556,7 +3539,7 @@ Même principe pour tous les gestionnaires :
 Piège npm : en non-root (`USER 1000`), npm lit le `.npmrc` du **home de 1000** (`/home/node`),
 pas `/root`. Monter sur `/root/.npmrc` → ignoré.
 
-### 37.3 Options du mount
+### 36.3 Options du mount
 
 ```
 --mount=type=secret,id=x,target=...,required=true,mode=0400,uid=1000,gid=1000
@@ -3569,7 +3552,7 @@ pas `/root`. Monter sur `/root/.npmrc` → ignoré.
   doit le **lire** (secret root en 0400 → un UID 1000 ne peut pas lire → il faut `uid=1000`).
   En build root, inutile.
 
-### 37.4 Pièges `USER` / `chown` observés
+### 36.4 Pièges `USER` / `chown` observés
 
 - Il n'existe **pas** d'instruction `CHOWN` ni `CHMOD` en Dockerfile. `chown` est une commande
   shell (dans un `RUN`, en **minuscules**) ; `--chown=` / `--chmod=` sont des **options** de `COPY`/`ADD`.
@@ -3581,14 +3564,16 @@ pas `/root`. Monter sur `/root/.npmrc` → ignoré.
   root → l'UID 1000 ne peut pas y écrire. Fix : `RUN chown -R 1000:1000 /app` avant `USER 1000`,
   ou `COPY --chown=1000:1000`, ou installer en root et n'exécuter qu'en non-root.
 
-## 38. Signer ses images : cosign keyless
+---
+
+## 37. Signer ses images : cosign keyless
 
 **Date :** 2026-11-02
 
 Signer prouve **qui** a produit l'image et qu'elle n'a pas été altérée. Le mode **keyless**
 (sans clé à gérer) : une identité **éphémère** via OIDC, enregistrée dans un journal public (Rekor).
 
-### 38.1 Signer
+### 37.1 Signer
 
 ```bash
 cosign sign ghcr.io/<owner>/<image>@sha256:<digest>
@@ -3597,14 +3582,14 @@ cosign sign ghcr.io/<owner>/<image>@sha256:<digest>
 plus rien. Le flow keyless ouvre un login OIDC (navigateur) → l'identité = l'**email** du compte
 utilisé (scope `openid email`).
 
-### 38.2 Identité et émetteur selon la source
+### 37.2 Identité et émetteur selon la source
 
 | Signé depuis… | Émetteur OIDC | Identité |
 |---|---|---|
 | **GitHub Actions** (but du projet 02) | `https://token.actions.githubusercontent.com` | `https://github.com/<owner>/<repo>/.github/workflows/<fichier>.yml@refs/heads/main` |
 | **PC/WSL** (keyless interactif) | le fournisseur de login (ex. `https://accounts.google.com`) | l'**email** |
 
-### 38.3 Vérifier
+### 37.3 Vérifier
 
 On ne « devine » pas l'identité : on la **lit** sur la signature (regexp ouverte), puis on resserre.
 ```bash
@@ -3623,7 +3608,9 @@ cosign verify \
 `cosign verify` **exige** identité **et** émetteur (refuse de vérifier « à l'aveugle »).
 Voir la signature attachée : `cosign tree <image>` ou `oras discover <image>`.
 
-## 39. Chiffrer des secrets au repos : SOPS + age
+---
+
+## 38. Chiffrer des secrets au repos : SOPS + age
 
 **Date :** 2026-11-02
 
@@ -3653,7 +3640,9 @@ sops -d secrets.json
 ⚠️ La clé **privée** ne se commit **jamais**. Le fichier **chiffré**, lui, peut aller dans git.
 Fichier texte brut → mode binaire : `sops -e --input-type binary --output-type binary -i fichier`.
 
-## 40. Détecter les secrets gravés dans une image
+---
+
+## 39. Détecter les secrets gravés dans une image
 
 **Date :** 2026-11-02
 
@@ -3683,11 +3672,11 @@ propre**. Preuve que l'architecture est bonne : secrets injectés au **runtime**
 
 ---
 
-## 41. Socket proxy Docker : exposer l'API sans donner le démon
+## 40. Socket proxy Docker : exposer l'API sans donner le démon
 
 **Date :** 2026-11-02
 
-### 41.1 Pourquoi `:ro` ne protège pas
+### 40.1 Pourquoi `:ro` ne protège pas
 
 `/var/run/docker.sock` est un **socket Unix** (type `s` dans `ls -l`), un **canal de
 communication** avec le démon qui tourne en **root**. Monter le socket = pouvoir envoyer des
@@ -3698,7 +3687,7 @@ requêtes HTTP au démon → **contrôle total = root hôte**. Le flag `:ro` emp
 Preuve : socket monté en `:ro` + `POST .../stop` → HTTP **204**, conteneur arrêté. `:ro` n'a
 rien bloqué. → **Règle : ne jamais monter `docker.sock` dans un conteneur applicatif.**
 
-### 41.2 Le principe du socket proxy
+### 40.2 Le principe du socket proxy
 
 Un conteneur **intermédiaire** qui :
 1. monte le **vrai** socket,
@@ -3707,7 +3696,7 @@ Un conteneur **intermédiaire** qui :
 
 Les outils parlent au **proxy** (`DOCKER_HOST=tcp://proxy:2375`), **jamais** au socket brut.
 
-### 41.3 Les permissions (Tecnativa : par section d'API)
+### 40.3 Les permissions (Tecnativa : par section d'API)
 
 | Variable | Ouvre | Outils typiques |
 |---|---|---|
@@ -3723,14 +3712,14 @@ avoir `POST`. L'auto-découverte (Traefik, Dozzle) n'utilise que des **`GET`** �
 **transparent** pour la lecture, **mur** pour l'écriture → la découverte fonctionne **à
 l'identique** qu'avec le socket brut.
 
-### 41.4 Les outils
+### 40.4 Les outils
 
 - **Tecnativa/docker-socket-proxy** (HAProxy) : le plus répandu, filtrage **par section** via env.
 - **linuxserver/docker-socket-proxy** : fork LSIO, équivalent.
 - **wollomatic/socket-proxy** (Go) : filtrage **par méthode + regex de chemin**, mTLS, durci.
 - **CetusGuard** (Go) : allowlist **route par route**.
 
-### 41.5 Durcir le proxy (c'est le composant root-equivalent)
+### 40.5 Durcir le proxy (c'est le composant root-equivalent)
 
 Le proxy monte le vrai socket → on le traite comme critique :
 - **Réseau dédié interne** (`proxynet`), **aucun port publié** : `2375` ne doit **jamais** être
@@ -3747,7 +3736,7 @@ Le proxy monte le vrai socket → on le traite comme critique :
 - `cap_drop: [ALL]` est sûr ici : le proxy écoute sur **2375** (> 1024, pas de
   `CAP_NET_BIND_SERVICE`) et accède au socket par **permissions fichier**, pas par capability.
 
-### 41.6 Un proxy par besoin (blast radius)
+### 40.6 Un proxy par besoin (blast radius)
 
 Plutôt qu'**un** proxy partagé ouvert au maximum (ex. `POST=1` car Watchtower en a besoin → **tous**
 les outils héritent de `POST`), on met **un proxy par outil**, réglé au minimum. **Même image**,
@@ -3759,7 +3748,7 @@ proxy-watchtower:  { environment: [CONTAINERS=1, IMAGES=1, POST=1] }  # écritur
 → Dozzle compromis = accès à **son** proxy seulement (lecture) ; le `POST` reste **confiné** à
 l'outil qui en a besoin. Moindre privilège **par composant**.
 
-### 41.7 Socket proxy + userns-remap (pattern réel)
+### 40.7 Socket proxy + userns-remap (pattern réel)
 
 userns-remap remappe le root du conteneur → **100000** → il **n'a plus accès** au socket
 (`root:docker 660`). Démos vécues : socket brut en userns → `curl` renvoie `000` ; proxy en
@@ -3771,7 +3760,7 @@ Solution pro : **`userns_mode: "host"` sur le SEUL proxy** (il tourne en vrai ro
 le durcir (41.5). Alternatives : API Docker en **TCP + mTLS** (pas de socket monté), ou **rootless**
 (démon hors root), ou à l'échelle **Kubernetes** (pas de `docker.sock`, RBAC).
 
-### 41.8 Le lab validé
+### 40.8 Le lab validé
 
 Dozzle derrière un proxy Tecnativa durci (`userns_mode: host`, `read_only`, `cap_drop ALL`,
 `tmpfs`, `POST` absent, réseau interne) :
@@ -3780,14 +3769,14 @@ Dozzle derrière un proxy Tecnativa durci (`userns_mode: host`, `read_only`, `ca
 - `POST /containers/<id>/stop` via le proxy → **403 Forbidden** (pas de `POST`), conteneur **reste
   Up**. Contraste : socket brut (sans userns) → `204`, conteneur arrêté.
 
-### 41.9 La limite à connaître (info disclosure)
+### 40.9 La limite à connaître (info disclosure)
 
 Même en **lecture seule**, le proxy laisse voir **noms, labels, variables d'environnement,
 réseaux, montages**. Il réduit le risque de **contrôle**, pas de **lecture d'infos**. D'où :
 **jamais** de secret en clair dans une variable d'env de conteneur (toujours Swarm secrets +
 `_FILE`). Sinon un outil « lecture seule » le **révélerait**.
 
-### 41.10 Piège : `DOCKER_HOST` ignoré par certains outils
+### 40.10 Piège : `DOCKER_HOST` ignoré par certains outils
 
 Pour qu'un outil passe par le proxy, il doit **respecter** `DOCKER_HOST=tcp://proxy:2375`.
 Certains ne le lisent **pas** : ils ouvrent `/var/run/docker.sock` **codé en dur**. Résultat →
@@ -3806,7 +3795,7 @@ Réflexe : **lire la doc de l'outil avant de l'intégrer**. Privilégier un outi
 endpoint **`tcp://`** (natif ou via sa propre config) — c'est ce qui rend le proxy réellement
 utilisable. La voie « socket monté + `DOCKER_GID` » sacrifie le filtrage, à éviter sauf obligation.
 
-### 41.11 À retenir
+### 40.11 À retenir
 
 Hiérarchie : **1)** ne pas monter le socket → **2)** rootless/userns (root conteneur ≠ root hôte)
 → **3)** si un outil a besoin de l'API, **socket proxy en lecture stricte, durci, un par besoin**.
@@ -3814,16 +3803,16 @@ Le proxy est pratique **et** dangereux : c'est un point root-equivalent qu'on co
 
 ---
 
-## 42. cgroups v1 vs v2, et le driver (cgroupfs vs systemd)
+## 41. cgroups v1 vs v2, et le driver (cgroupfs vs systemd)
 
 **Date :** 2026-11-03
 
-### 42.1 Rappel : à quoi servent les cgroups
+### 41.1 Rappel : à quoi servent les cgroups
 
 Fonctionnalité du noyau Linux qui **limite et compte les ressources** (CPU, RAM, PIDs, I/O) par
-groupe de processus. C'est **elle** qui applique `--memory`, `--cpus`, `--pids-limit` (section 35).
+groupe de processus. C'est **elle** qui applique `--memory`, `--cpus`, `--pids-limit` (section 34).
 
-### 42.2 v1 vs v2
+### 41.2 v1 vs v2
 
 | Aspect | **v1** (legacy) | **v2** (recommandé) |
 |---|---|---|
@@ -3837,7 +3826,7 @@ groupe de processus. C'est **elle** qui applique `--memory`, `--cpus`, `--pids-l
 Les limites **basiques** (`--memory`/`--cpus`/`--pids-limit`) marchent sur **les deux**. v2 apporte
 surtout : accounting fin + PSI, limites en **rootless**, I/O propre, compatibilité **K8s moderne**.
 
-### 42.3 Détecter sa configuration
+### 41.3 Détecter sa configuration
 
 ```bash
 docker info | grep -i cgroup
@@ -3851,7 +3840,7 @@ mount | grep cgroup
 contrôleurs (cpu/memory/pids) sont en **v1** → Docker rapporte `Cgroup Version: 1`. D'où les
 warnings `No blkio throttle` et le rootless sans limites.
 
-### 42.4 Le driver (cgroupfs vs systemd)
+### 41.4 Le driver (cgroupfs vs systemd)
 
 Le **driver** = la méthode par laquelle Docker **applique** les cgroups :
 
@@ -3868,7 +3857,7 @@ sinon instabilité. Réglage (`/etc/docker/daemon.json`) :
 { "exec-opts": ["native.cgroupdriver=systemd"] }
 ```
 
-### 42.5 Migrer : manuel ou automatique ?
+### 41.5 Migrer : manuel ou automatique ?
 
 **Ni l'un ni l'autre côté Docker** — la version cgroup est fixée par **l'OS/le noyau au boot**,
 Docker utilise ce que l'hôte fournit.
@@ -3876,7 +3865,7 @@ Docker utilise ce que l'hôte fournit.
 - **Vieux système** → paramètre noyau `systemd.unified_cgroup_hierarchy=1` (GRUB) + reboot.
 - **WSL** → hybride/v1 ; migration manuelle, parfois limitée par le noyau WSL.
 
-### 42.6 À retenir
+### 41.6 À retenir
 
 | | WSL (local) | EC2/K8s (cible) |
 |---|---|---|
@@ -3888,11 +3877,11 @@ driver `systemd`, c'est **EC2/Kubernetes**, où ça devient nécessaire (rootles
 
 ---
 
-## 43. Seccomp : filtrer les appels système
+## 42. Seccomp : filtrer les appels système
 
 **Date :** 2026-11-03
 
-### 43.1 Seccomp vs capabilities (axes différents)
+### 42.1 Seccomp vs capabilities (axes différents)
 
 Les deux durcissent, mais sur **des plans différents** — nuance clé :
 
@@ -3904,7 +3893,7 @@ Les deux durcissent, mais sur **des plans différents** — nuance clé :
 Complémentaires : même avec une capability, seccomp peut bloquer le syscall (et inversement).
 **Deux verrous indépendants.**
 
-### 43.2 Le profil par défaut = allowlist (deny-by-default)
+### 42.2 Le profil par défaut = allowlist (deny-by-default)
 
 Le profil Docker par défaut **autorise ~300+ syscalls** et en **bloque ~44**. Techniquement :
 ```json
@@ -3915,7 +3904,7 @@ Un syscall refusé → le noyau renvoie `EPERM`/`EACCES`. Exemples bloqués : `r
 `mount`/`pivot_root` (évasion conteneur), `ptrace` (injection de code), `kexec_load` (prise de
 contrôle), `bpf` (modif kernel), `add_key`/`keyctl` (accès keyring), `swapon`/`swapoff`.
 
-### 43.3 Les actions SCMP
+### 42.3 Les actions SCMP
 
 | Action | Effet |
 |---|---|
@@ -3925,7 +3914,7 @@ contrôle), `bpf` (modif kernel), `add_key`/`keyctl` (accès keyring), `swapon`/
 | `SCMP_ACT_LOG` | autorise mais **journalise** (audit) |
 | `SCMP_ACT_TRACE` | passe la main à un traceur |
 
-### 43.4 Commandes
+### 42.4 Commandes
 
 ```bash
 docker run alpine                                        # profil par défaut (implicite)
@@ -3935,7 +3924,7 @@ docker run --security-opt seccomp=unconfined alpine      # AUCUN filtre (debug S
 ```
 `seccomp=unconfined` désactive **tout** le filtrage → jamais en prod.
 
-### 43.5 Créer un profil custom : durcir, pas réécrire
+### 42.5 Créer un profil custom : durcir, pas réécrire
 
 ⚠️ Un profil minimal (`read`/`write`/`exit` seuls) **casse quasiment toute appli** (pas d'`open`,
 `mmap`, `socket`, `clone`…). La bonne méthode :
@@ -3945,7 +3934,7 @@ docker run --security-opt seccomp=unconfined alpine      # AUCUN filtre (debug S
 
 On **durcit le défaut**, on ne part jamais d'une page blanche.
 
-### 43.6 Où vit le profil par défaut (chemin à jour)
+### 42.6 Où vit le profil par défaut (chemin à jour)
 
 Le guide (et beaucoup de docs) pointent `moby/moby` → `profiles/seccomp/default.json`. **Ce chemin
 est périmé (404)** : le projet a migré le profil **de JSON vers Go**. Source canonique aujourd'hui,
@@ -3960,12 +3949,12 @@ curl -sSL -o seccomp-default.json \
 ```
 Leçon : les chemins GitHub des gros projets **bougent** — ne pas se fier à un lien figé.
 
-### 43.7 WSL
+### 42.7 WSL
 
 Seccomp **fonctionne en WSL** (contrairement à AppArmor). L'audit docker-bench le confirme :
 `name=seccomp,profile=builtin`. Cette couche est donc **active gratuitement** en local.
 
-### 43.8 À retenir
+### 42.8 À retenir
 
 Seccomp coupe des **syscalls entiers** dangereux (`ptrace`, `mount`, `kexec_load`…), là où les
 capabilities coupent des **pouvoirs root**. C'est une des 4 couches (sec. 32), **active par défaut**,
@@ -3973,24 +3962,24 @@ qu'on peut **durcir par appli** via `strace` — jamais réécrire de zéro, jam
 
 ---
 
-## 44. Builds multi-arch : QEMU vs runners natifs
+## 43. Builds multi-arch : QEMU vs runners natifs
 
 **Date :** 2026-11-03
 
-### 44.1 Image multi-arch = un tag, plusieurs CPU
+### 43.1 Image multi-arch = un tag, plusieurs CPU
 
 Une **seule** image (ex. `app:dev`) qui marche sur **amd64** (x86) **et** **arm64** (Mac M1/M2,
 AWS Graviton, Raspberry Pi). Techniquement c'est un **manifest list** : un index pointant vers **une
 image par architecture**. Au `docker pull`, Docker choisit **automatiquement** la bonne.
 
-### 44.2 Le défaut : émulation QEMU (lente)
+### 43.2 Le défaut : émulation QEMU (lente)
 
 `buildx` construit le multi-arch sur **une seule** machine (souvent amd64) en **émulant** les autres
 CPU via **QEMU** : pour l'image arm64 sur un runner amd64, QEMU **simule** le processeur ARM
 instruction par instruction. Ça marche, mais chaque compilation (extensions C Python, `cgo` Go, `npm`
 natif…) tourne dans un CPU simulé → **5 à 20× plus lent** sur les gros builds.
 
-### 44.3 La solution : matrice de runners natifs + fusion
+### 43.3 La solution : matrice de runners natifs + fusion
 
 ```
 Job amd64 (runner amd64) → build NATIF → push app@sha256:AAA
@@ -4004,7 +3993,7 @@ Job arm64 (runner arm64) → build NATIF → push app@sha256:BBB
 3. Un job final **fusionne** les digests en **un manifest** sous `app:dev` avec
    `docker buildx imagetools create`.
 
-### 44.4 Le compromis
+### 43.4 Le compromis
 
 | Approche | Vitesse | Complexité | Quand |
 |---|---|---|---|
@@ -4014,7 +4003,7 @@ Job arm64 (runner arm64) → build NATIF → push app@sha256:BBB
 Runners ARM64 : GitHub-hosted (selon **plan** : gratuits sur repos publics, limités sinon) ou
 **self-hosted** / AWS Graviton.
 
-### 44.5 À retenir
+### 43.5 À retenir
 
 Multi-arch = une image pour amd64 **et** arm64. Par défaut buildx **émule** (QEMU, lent) ; pour aller
 vite → **un runner natif par arch** (matrice) + **fusion** via `docker buildx imagetools create`.
@@ -4023,11 +4012,11 @@ QEMU reste plus simple pour démarrer.
 
 ---
 
-## 45. Où placer les contrôles dans la CI/CD (ordre + schéma)
+## 44. Où placer les contrôles dans la CI/CD (ordre + schéma)
 
 **Date :** 2026-11-04
 
-### 45.1 Le principe : chaque contrôle consomme le précédent
+### 44.1 Le principe : chaque contrôle consomme le précédent
 
 L'ordre n'est **pas** arbitraire :
 - Le **SBOM** se génère au build et **ne bloque jamais** → il **documente** (inventaire des composants).
@@ -4036,7 +4025,7 @@ L'ordre n'est **pas** arbitraire :
 - La **provenance SLSA** dit **comment** l'image a été construite (source, Dockerfile, runner).
 - La **vérification au déploiement** **ferme la boucle** (refuse d'exécuter une image non conforme).
 
-### 45.2 Le schéma du pipeline
+### 44.2 Le schéma du pipeline
 
 ```mermaid
 flowchart TD
@@ -4052,7 +4041,7 @@ flowchart TD
 
 Ordre canonique : **Build → SBOM → Scan → Sign → Policy → Deploy**.
 
-### 45.3 Les 8 points à retenir
+### 44.3 Les 8 points à retenir
 
 1. **SBOM à chaque build** : inventaire exhaustif, de plus en plus **exigé par la réglementation**.
 2. **Scanner avant de signer et de promouvoir** : détecte les CVE connues (Grype pour un nouveau
@@ -4067,7 +4056,7 @@ Ordre canonique : **Build → SBOM → Scan → Sign → Policy → Deploy**.
 8. **Progressivité** : **alerter d'abord, bloquer ensuite** (on n'active pas un gate strict d'un coup
    sur un pipeline existant → on observe, puis on durcit).
 
-### 45.4 Correspondance avec mon pipeline (projet 00 / 02)
+### 44.4 Correspondance avec mon pipeline (projet 00 / 02)
 
 | Contrôle | Où, chez moi |
 |---|---|
@@ -4079,7 +4068,7 @@ Ordre canonique : **Build → SBOM → Scan → Sign → Policy → Deploy**.
 
 La CI couvre tout le **côté build** ; la **boucle se ferme au déploiement** (verify Swarm ou admission controller). C'est normal : un workflow de **publication** ne déploie pas.
 
-### 45.5 À retenir
+### 44.5 À retenir
 
 L'ordre encode une logique de **confiance croissante** : on documente (SBOM), on **décide** (scan), on
 **atteste** (sign + provenance) une image **déjà jugée saine**, puis on **refuse à l'exécution** tout
@@ -4087,14 +4076,14 @@ ce qui n'est pas conforme. Et on applique chaque gate en **progressivité** (ale
 
 ---
 
-## 46. Pipeline CI consolidé : choix et décisions
+## 45. Pipeline CI consolidé : choix et décisions
 
 **Date :** 2026-11-07
 
 Consolidation de 4 workflows (bake, kaniko, docker-publish, promote) en **un seul**
 `build-sign-publish.yml` pour le projet 02.
 
-### 46.1 Moteur de build : build-push-action (matrice), pas kaniko
+### 45.1 Moteur de build : build-push-action (matrice), pas kaniko
 
 | Moteur | Verdict |
 |---|---|
@@ -4104,10 +4093,10 @@ Consolidation de 4 workflows (bake, kaniko, docker-publish, promote) en **un seu
 
 → **Matrice** `component: [backend, frontend]` : chaque image buildée **en parallèle**, sécurité **par image**.
 
-### 46.2 Multi-arch + QEMU + scan par digest
+### 45.2 Multi-arch + QEMU + scan par digest
 
 - **Multi-arch** sur un runner amd64 → besoin de **QEMU** (`setup-qemu-action`) pour émuler arm64.
-  Alternative sans QEMU : **runners natifs par arch + fusion** (section 44).
+  Alternative sans QEMU : **runners natifs par arch + fusion** (section 43).
 - **On ne peut PAS `load` une image multi-arch** dans le démon local (le démon = une seule arch).
   **MAIS** ce n'est **pas** un problème pour le scan : Grype/Trivy scannent **depuis le registre, par
   digest** (ils tirent les couches) — `load` n'a rien à voir avec le pipeline.
@@ -4118,7 +4107,7 @@ Consolidation de 4 workflows (bake, kaniko, docker-publish, promote) en **un seu
 - Le **digest** récupéré (crane) = celui de l'**index (manifest list)** → `cosign sign` signe l'index =
   **toutes** les arches d'un coup.
 
-### 46.3 Build sur `dev` + promotion (pas de rebuild par env)
+### 45.3 Build sur `dev` + promotion (pas de rebuild par env)
 
 - **Build uniquement sur `push: dev`** → évite de lancer la CI sur chaque branche.
 - **Promotion** `dev → qa/staging/prod` via **`workflow_dispatch`** + `skopeo copy --all
@@ -4126,7 +4115,7 @@ Consolidation de 4 workflows (bake, kaniko, docker-publish, promote) en **un seu
 - Les deux dans **un fichier**, séparés par l'événement :
   `if: github.event_name == 'push'` (build) / `== 'workflow_dispatch'` (promote).
 
-### 46.4 Validation sur PR (PR valide, push publie)
+### 45.4 Validation sur PR (PR valide, push publie)
 
 ```yaml
 on:
@@ -4139,19 +4128,21 @@ on:
 - **push dev** → build multi-arch + push + sign + SBOM + provenance.
 - (GitHub = PR ; **GitLab = Merge Request** → nécessiterait un `.gitlab-ci.yml` séparé.)
 
-### 46.5 Cache : par image, pas global
+### 45.5 Cache : par image, pas global
 
 Backend (python) et frontend (node) **ne partagent aucune couche** → un cache **global** n'apporte
 rien **et** provoque une **course** en matrice parallèle (deux jobs écrivant le même ref → cache
 corrompu). Donc **cache par image**, regroupé dans un package dédié **`cache`** avec un **tag par
 composant** (`cache:backend`, `cache:frontend`) → nom clair + séparation. Fini le package `app` fantôme.
 
-### 46.6 Lier l'image au dépôt (GHCR)
+### 45.6 Lier l'image au dépôt (GHCR)
 
 `LABEL org.opencontainers.image.source=https://github.com/<owner>/<repo>` dans le Dockerfile → GHCR
 lie le package au dépôt (README, visibilité). Le **namespace** image/dépôt doit correspondre.
 
-## 47. Nettoyer un co-auteur de l'historique Git
+---
+
+## 46. Nettoyer un co-auteur de l'historique Git
 
 **Date :** 2026-11-07
 
@@ -4172,23 +4163,25 @@ un **contributeur** supplémentaire (GitHub lit ce trailer).
   (le force-push écrase ; dangereux à plusieurs).
 - Alternative sans force-push : **ne pas** toucher au passé, juste **arrêter** le trailer à l'avenir.
 
-## 48. Rendre un dépôt public propre (badges, release auto, hygiène)
+---
+
+## 47. Rendre un dépôt public propre (badges, release auto, hygiène)
 
 **Date :** 2026-11-07
 
 Checklist (à implémenter) de ce qui rend un dépôt **propre, esthétique, efficace**.
 
-### 48.1 README + badges
+### 47.1 README + badges
 README : titre/tagline, **badges**, schéma (Mermaid/Excalidraw), quickstart, stack, structure.
 Badges (**shields.io**) : CI status, licence, dernière release, langages, couverture, style de code ;
 **sécurité** : OpenSSF **Scorecard**, OpenSSF **Best Practices**, SLSA, signé (cosign), SBOM.
 
-### 48.2 Fichiers d'hygiène
+### 47.2 Fichiers d'hygiène
 `LICENSE`, `README`, `CONTRIBUTING`, `CODE_OF_CONDUCT`, **`SECURITY.md`**, `CHANGELOG` (auto),
 `.gitignore`/`.dockerignore`, `.editorconfig`, `.gitattributes`, `CODEOWNERS`, `Makefile`.
 `.github/` : ISSUE_TEMPLATE, PULL_REQUEST_TEMPLATE, **dependabot.yml** (ou Renovate).
 
-### 48.3 Release automatique
+### 47.3 Release automatique
 Fondation : **Conventional Commits** (+ commitlint). Outils :
 | Outil | Pour |
 |---|---|
@@ -4197,74 +4190,24 @@ Fondation : **Conventional Commits** (+ commitlint). Outils :
 | **git-cliff** | changelog depuis conventional commits |
 | **GoReleaser** | release conteneurs (Docker + cosign + SBOM) |
 
-### 48.4 Qualité & sécurité CI
+### 47.4 Qualité & sécurité CI
 Linters (Ruff, ESLint, hadolint, actionlint), **pre-commit**, **Gitleaks**, **CodeQL**, Trivy/Grype,
 **Dependabot/Renovate**, **OpenSSF Scorecard action** (génère le badge).
 
-### 48.5 Découvrabilité (réglages GitHub)
+### 47.5 Découvrabilité (réglages GitHub)
 Description + website + **Topics**, **social preview image**, **branch protection** + required checks,
 **Releases** remplies, doc via **GitHub Pages / MkDocs**.
 
 ---
 
-## 49. La chaîne de démarrage Linux (7 étapes) + noyau installé ≠ actif
-
-**Date :** 2026-11-08
-
-### 49.1 Les 7 étapes
-
-1. **Firmware (BIOS / UEFI)** : initialise le matériel, puis lance le chargeur. Avec **Secure Boot**
-   (UEFI), il **vérifie la signature** du chargeur/noyau avant de l'exécuter (chaîne de confiance au
-   boot — l'esprit de cosign, appliqué au démarrage).
-2. **Chargeur (GRUB2 / systemd-boot)** : menu + choix du noyau ; charge en RAM **vmlinuz** (noyau
-   compressé) **+ initramfs**.
-3. **Décompression + init du noyau** : vmlinuz se décompresse, détecte le matériel, prend le CPU. Ne
-   monte **pas encore** le vrai `/`.
-4. **initramfs** : mini-FS en RAM avec les **pilotes** (RAID, LVM, chiffrement) pour **atteindre et
-   préparer** la vraie racine. Sans lui, le noyau ne saurait pas lire un disque LVM/chiffré.
-5. **switch-root** : la vraie `/` accessible → le noyau quitte l'initramfs et **bascule** sur le FS
-   réel (cousin de `pivot_root`, sec. 43).
-6. **PID 1 = systemd** : premier process sur la vraie racine ; il gère tout le reste.
-7. **Services + cible par défaut** : systemd lit ses unités (`.service`/`.target`/`.socket`) et
-   démarre selon les dépendances. Cible par défaut : `multi-user.target` (serveur) vs
-   `graphical.target` (bureau).
-
-### 49.2 Noyau installé ≠ noyau qui tourne (cas vécu EC2)
-
-Trois sources, trois réponses possibles :
-```bash
-ls /boot/vmlinuz*                          # noyaux INSTALLÉS sur le disque
-readlink /boot/vmlinuz                      # le LIEN symbolique (souvent le + récent)
-uname -r                                    # le noyau qui TOURNE réellement
-grep -o 'BOOT_IMAGE=[^ ]*' /proc/cmdline    # le noyau que GRUB a BOOTÉ (autorité)
-```
-Cas vécu : lien → `1016`, `uname -r` → `1014` → noyau installé mais **pas actif**.
-
-**Piège :** `/boot/vmlinuz` (le lien) **ne décide pas** du boot — **l'autorité, c'est la config
-GRUB** (`/boot/grub/grub.cfg`). Même après reboot, GRUB peut rester par défaut sur l'ancien. Fix :
-```bash
-sudo update-grub   # régénère grub.cfg, met le + récent par défaut
-sudo reboot
-uname -r            # doit maintenant montrer le nouveau
-```
-
-### 49.3 L'insight conformité
-
-> Une **maj de sécurité du noyau n'a aucun effet tant que la machine n'a pas redémarré**.
-
-Les outils de conformité distinguent **« corrigé »** (paquet installé) de **« redémarré »** (noyau
-actif). Réflexe : après une maj noyau, **reboot + vérifier `uname -r`**.
-
----
-
-## 50. Chaîne de confiance : vérifier une ISO (GPG) ↔ vérifier une image (cosign)
+## 48. Chaîne de confiance : vérifier une ISO (GPG) ↔ vérifier une image (cosign)
 
 Télécharger un fichier ne dit rien sur sa fiabilité. Deux questions distinctes :
 
 - **Intégrité** : le fichier est-il arrivé **intact** (pas corrompu, pas tronqué) ?
 - **Authenticité** : vient-il **bien de l'éditeur annoncé** (pas d'un attaquant) ?
 
-### 50.1 Intégrité — la somme de contrôle
+### 48.1 Intégrité — la somme de contrôle
 
 Une empreinte (hash) prouve l'intégrité, pas l'origine. L'**algorithme doit être le même des deux côtés** :
 
@@ -4281,7 +4224,7 @@ Comparaison automatique (évite l'erreur humaine sur 128 caractères) :
 sha512sum -c SHA512SUMS 2>/dev/null   # attendu : <fichier>: OK
 ```
 
-### 50.2 Authenticité — la signature GPG
+### 48.2 Authenticité — la signature GPG
 
 La somme seule est insuffisante : un attaquant qui remplace l'ISO peut **recalculer** le `SHA512SUMS`. Il faut une **signature cryptographique** que **seul l'éditeur** peut produire (clé privée) et que l'on vérifie (clé publique).
 
@@ -4297,7 +4240,7 @@ gpg --verify SHA512SUMS.sign SHA512SUMS          # attendu : Good signature
 gpg --fingerprint <ID_DE_CLE>   # comparer à la page officielle debian.org/CD/verify
 ```
 
-### 50.3 La chaîne complète
+### 48.3 La chaîne complète
 
 ```
 Je fais confiance à → source HTTPS indépendante (debian.org/CD/verify)
@@ -4309,7 +4252,7 @@ Je fais confiance à → source HTTPS indépendante (debian.org/CD/verify)
 
 Chaque maillon vérifié ⇒ fichier **authentique ET intègre**.
 
-### 50.4 Le parallèle DevSecOps : c'est exactement cosign
+### 48.4 Le parallèle DevSecOps : c'est exactement cosign
 
 | ISO (GPG) | Image conteneur (cosign) |
 |---|---|
@@ -4322,643 +4265,9 @@ Même logique que `build-sign-publish.yml` : on **vérifie la signature par dige
 
 ---
 
-## 51. systemd : piloter les services (cœur RHCSA/LFCS)
+## 49. Déploiement & rollback
 
-**systemd = le PID 1 d'une vraie machine** : le premier programme lancé après le noyau, qui
-démarre, surveille et ordonne tous les services. Même rôle que le PID 1 d'un conteneur, mais en
-beaucoup plus complet (dépendances, surveillance, logs centralisés).
-
-### 51.1 Vocabulaire
-
-- **unit** : objet piloté par systemd. Type le plus courant = **`.service`** (un programme à faire tourner).
-- Exemples : `ssh.service`, `nginx.service`, `docker.service`.
-
-### 51.2 Les commandes `systemctl`
-
-```bash
-systemctl status ssh          # état du service
-sudo systemctl start ssh      # démarrer maintenant
-sudo systemctl stop ssh       # arrêter
-sudo systemctl restart ssh    # redémarrer
-sudo systemctl enable ssh     # démarrer AU BOOT
-sudo systemctl disable ssh    # ne plus démarrer au boot
-sudo systemctl enable --now nginx   # enable + start en une fois
-```
-
-**Distinction testée en certif :** `start` = **maintenant** (perdu au reboot) ≠ `enable` = **à chaque démarrage**. Un service peut être *enabled mais pas started*, ou l'inverse.
-
-États lus dans `status` : `active (running)` ✅ · `inactive (dead)` · `failed` ❌ · `enabled`/`disabled`.
-
-### 51.3 Logs : `journalctl`
-
-```bash
-journalctl -u ssh        # logs d'un service
-journalctl -u ssh -f     # suivre en direct (≈ docker logs -f)
-journalctl -b            # logs depuis le dernier démarrage
-journalctl -p err        # erreurs seulement
-```
-
-### 51.4 Diagnostic rapide
-
-```bash
-systemctl list-units --type=service --state=running   # ce qui tourne
-systemctl --failed                                    # services plantés
-journalctl -b -p err                                  # erreurs au boot
-```
-
-### 51.5 Targets (ex-runlevels) : mode de démarrage
-
-Un **target** = un **mode de démarrage** (regroupement d'units à atteindre). Remplace les anciens
-*runlevels*. Les deux principaux :
-
-| Target | Démarre… |
-|---|---|
-| `graphical.target` | **avec le bureau** (GUI) |
-| `multi-user.target` | **en mode texte**, sans interface (= un vrai serveur) ⭐ |
-
-```bash
-systemctl get-default                       # target par défaut au boot
-sudo systemctl set-default multi-user.target  # passer en mode texte (puis reboot)
-sudo systemctl set-default graphical.target   # revenir au bureau
-systemctl list-units --type=target          # targets actifs
-sudo systemctl isolate multi-user.target    # basculer MAINTENANT sans reboot
-```
-
-**Cas vécu :** l'install unattended de VirtualBox installe GNOME par défaut. Pour obtenir un serveur
-sans interface, **pas besoin de réinstaller** : `set-default multi-user.target` + reboot. Le bureau
-reste installé mais ne se lance plus (réversible). Un serveur DevOps est **toujours** en
-`multi-user.target`.
-
-## 52. Utilisateurs, groupes et permissions
-
-### 52.1 Lire son identité : `id`
-
-```
-uid=1000(user) gid=1000(user) groups=...,27(sudo),4(adm),989(docker),...
-```
-
-- **uid** : identifiant utilisateur. Convention : **< 1000 = comptes système**, **≥ 1000 = humains** (1000 = 1er humain créé).
-- **gid** : groupe principal.
-- **groups** : groupes secondaires = **les permissions**.
-
-### 52.2 Groupes qui donnent des pouvoirs
-
-| Groupe | Autorise |
-|---|---|
-| `sudo` | exécuter des commandes en root via `sudo` |
-| `adm` | lire les logs (`/var/log`) sans être root |
-| `docker` | piloter Docker sans sudo — **⚠️ équivalent root** |
-| `kvm` / `libvirt` | lancer des VM |
-
-> **⚠️ Insight sécurité :** appartenir au groupe **`docker`** équivaut à un **accès root**. Exemple : `docker run -v /:/host -it alpine chroot /host` monte tout le disque hôte → root de la machine, **sans sudo**. À n'accorder qu'en connaissance de cause. Même logique que les capabilities vues côté conteneurs.
-
-### 52.3 Gérer les utilisateurs
-
-```bash
-sudo useradd -m alice          # créer (-m = créer son /home)
-sudo passwd alice              # définir son mot de passe
-sudo usermod -aG sudo alice    # AJOUTER au groupe sudo
-groups alice                   # voir ses groupes
-```
-
-**Piège testé en certif :** `usermod -aG` = **a**ppend (ajoute sans écraser). `usermod -G` **sans `-a`** **écrase** tous les groupes existants. Toujours **`-aG`**.
-
-### 52.4 root verrouillé (bonne pratique Debian/Ubuntu)
-
-Plutôt qu'un root avec mot de passe (1ʳᵉ cible des attaques SSH par force brute), on **verrouille root** et on passe par `sudo` (traçable). Vérifier / verrouiller :
-
-```bash
-sudo passwd -S root    # root L = Locked (bien) · root P = Password (actif)
-sudo passwd -l root    # -l = lock
-```
-
-### 52.5 Inspecter un processus (3 vues complémentaires)
-
-```bash
-pgrep -l sshd          # chercher un processus par nom (vide = aucun ; echo $? → 1)
-ps aux | grep sshd     # vue détaillée (user, CPU, mémoire)
-systemctl status ssh   # l'état du SERVICE (vue systemd)
-```
-
-systemctl = le **service** ; pgrep/ps = le **processus** réel. Philosophie Unix : **pas de sortie = rien trouvé / succès silencieux** (confirmer avec `$?`).
-
-> Note : **WSL ne lance pas systemd** par défaut → les services (ssh, cron) n'y tournent pas automatiquement. La pratique systemd se fait sur une **vraie VM** (Debian/Ubuntu).
-
----
-
-## 53. Pare-feu : ufw (Debian/Ubuntu)
-
-Un **pare-feu** filtre le trafic réseau entrant : « **tout bloqué par défaut, on ouvre au cas par cas** »
-(*default deny* / *least privilege*). Même rôle que les **Security Groups AWS**, mais à l'intérieur de
-la machine.
-
-**`ufw`** (*Uncomplicated Firewall*) = surcouche simple au-dessus de `iptables`/`nftables`. Famille
-**Debian/Ubuntu**. Équivalent Red Hat/Rocky/Alma = **`firewalld`** (`firewall-cmd`).
-
-### 53.1 Activer
-
-```bash
-sudo ufw allow OpenSSH    # ouvre le port 22 (profil prédéfini = 22/tcp)
-sudo ufw enable           # active le pare-feu (maintenant + à chaque boot)
-```
-
-### 53.2 ⚠️ L'ORDRE EST VITAL
-
-**Toujours `allow OpenSSH` AVANT `enable`.** Sur une machine **distante** (EC2, serveur loué), on est
-connecté **par SSH** : activer le pare-feu avant d'autoriser SSH **coupe sa propre connexion** →
-**verrouillage hors du serveur, sans retour**. L'erreur qui enferme le plus d'admins dehors.
-
-### 53.3 Usage courant
-
-```bash
-sudo ufw status verbose        # voir les règles actives
-sudo ufw allow 80/tcp          # HTTP
-sudo ufw allow 443/tcp         # HTTPS
-sudo ufw delete allow 80/tcp   # retirer une règle
-```
-
-Moins de ports ouverts = moins de **surface d'attaque**. Même philosophie *default deny* que root
-verrouillé, `main`/`universe`, et la vérif de signature cosign : **n'accorder que le strict nécessaire**.
-
-### 53.4 Lire `ufw status verbose` (pratique)
-
-```
-Status: active
-Logging: on (low)
-Default: deny (incoming), allow (outgoing), disabled (routed)
-New profiles: skip
-
-To                         Action      From
---                         ------      ----
-22/tcp (OpenSSH)           ALLOW IN    Anywhere
-22/tcp (OpenSSH (v6))      ALLOW IN    Anywhere (v6)
-```
-
-| Ligne | Sens |
-|---|---|
-| `Status: active` | pare-feu en marche |
-| `Logging: on (low)` | connexions **bloquées journalisées** (qui tente d'entrer) |
-| `Default: deny (incoming)` | 🔑 **tout bloqué en entrée** par défaut ; seules les règles listées ouvrent |
-| `allow (outgoing)` | la machine sort librement (apt, web) |
-| `New profiles: skip` | un paquet installé **n'ouvre pas** de port tout seul |
-| `22/tcp (OpenSSH)` ×2 | seule exception : SSH, en **IPv4 et IPv6** |
-
-`ufw enable` active **et** persiste au boot en une fois (pas le piège start/enable de systemd).
-`Rules updated` + `Rules updated (v6)` = règle posée pour IPv4 puis IPv6.
-
-### 53.5 Install par défaut : Debian vs Ubuntu
-
-**Aucun** des deux n'a de pare-feu **actif** par défaut → SSH marche sans toucher ufw. ufw est une
-**étape de durcissement** à appliquer **aux deux**. Seule différence : **Ubuntu livre `ufw` préinstallé**
-(inactif) ; sur **Debian minimal** il faut d'abord `sudo apt install ufw`. Côté Red Hat (Rocky/RHEL),
-l'équivalent `firewalld` est souvent **actif par défaut**.
-
----
-
-## 54. Accéder en SSH à une VM VirtualBox (NAT) + piège WSL
-
-### 54.1 Le problème : NAT = VM injoignable depuis l'hôte
-
-En mode réseau **NAT**, la VM reçoit une IP privée (ex. `10.0.2.15`) dans un réseau interne à
-VirtualBox. Trafic **VM → Internet** : OK. Trafic **hôte → VM** : **bloqué** → `ssh 10.0.2.15` donne
-`No route to host`.
-
-> Parallèle AWS : équivaut à une instance EC2 **sans IP publique** — elle sort, mais n'est pas joignable de l'extérieur.
-
-### 54.2 La solution : redirection de port (port forwarding)
-
-Configuration → Réseau → Interface 1 (NAT) → Avancé → **Redirection de ports** :
-
-| Champ | Valeur | Obligatoire |
-|---|---|---|
-| Protocole | TCP | oui |
-| IP hôte | `127.0.0.1` (toi seul y accèdes ; vide = tout le réseau) | non |
-| Port hôte | `2222` | oui |
-| IP invité | *(vide → VirtualBox trouve l'IP de la VM seul, robuste si elle change)* | non |
-| Port invité | `22` | oui |
-
-Connexion : `ssh -p 2222 debian@127.0.0.1`. VirtualBox relaie `127.0.0.1:2222` (sur l'hôte) vers
-`VM:22`. On ne vise jamais `10.0.2.15` directement (injoignable).
-
-### 54.3 ⚠️ Piège WSL : son 127.0.0.1 ≠ celui de Windows
-
-WSL2 a son **propre réseau isolé**. Depuis WSL, `127.0.0.1` = le loopback **de WSL**, pas celui de
-Windows où VirtualBox écoute → `Connection refused`. **Lancer le SSH depuis PowerShell (Windows)**,
-pas depuis WSL. (Contournement WSL : viser la passerelle `ip route | grep default | awk '{print $3}'`
-au lieu de `127.0.0.1`, mais PowerShell est plus simple.)
-
-### 54.4 Lire les messages d'erreur (diagnostic)
-
-| Message | Sens |
-|---|---|
-| `No route to host` | pas de chemin réseau (NAT sans redirection) |
-| `Connection refused` | chemin OK mais **rien n'écoute** sur le port (sshd arrêté, ou mauvais loopback WSL) |
-| `Permission denied` | on a **atteint** sshd, mais **auth** échouée (mot de passe/clé) |
-
-Côté VM, garder SSH actif au reboot : `sudo systemctl enable --now ssh` (piège start vs enable, §51.2).
-Mot de passe sans caractère spécial (`@`, `/`…) pour éviter les décalages de clavier VM ↔ hôte.
-
----
-
-## 55. Niveaux CPU x86-64 (v1→v4) & kernel panic en VM
-
-### 55.1 Les niveaux de microarchitecture
-
-Les CPU 64 bits ont des **paliers** de jeux d'instructions. Un OS peut exiger un palier minimum.
-
-| Niveau | Époque | Instructions clés | Exige |
-|---|---|---|---|
-| v1 | 2003 | base 64 bits | — |
-| v2 | ~2009 | SSE4.2 | Debian/Ubuntu, **Rocky/RHEL 9** |
-| **v3** | ~2015 | **AVX2** | **Rocky/RHEL 10** ⭐ |
-| v4 | ~2017 | AVX-512 | — |
-
-### 55.2 Le piège VirtualBox
-
-VirtualBox **n'a pas de CPU** : il relaie celui de l'hôte. Mais par défaut il présente un CPU
-**générique bridé (~v2)**, même si l'hôte est plus récent — **pour la portabilité** (la VM doit pouvoir
-tourner sur une machine plus ancienne). Conséquence : **Rocky/RHEL 10** (qui exige v3) plante avec
-`Fatal glibc error: CPU does not support x86-64-v3`, alors que Debian/Ubuntu/Rocky 9 (v2) passent sans rien faire.
-
-### 55.3 Correctif : exposer le vrai CPU
-
-VM **éteinte**, dans PowerShell :
-
-```powershell
-& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" modifyvm "<nom_vm>" --cpu-profile host
-```
-
-`--cpu-profile host` lève le bridage → la VM voit l'AVX2/v3 réel. Contrepartie : la VM devient liée à un
-CPU moderne (sans importance pour un lab local). Pour Rocky 10 en VM : penser aussi **4 Go de RAM** (l'installateur
-Anaconda plante en OOM avec 2 Go) et **chipset ICH9 + EFI**.
-
-Syntaxe officielle (VM **arrêtée** uniquement) : `VBoxManage modifyvm <vmname> [--cpu-profile=host | ...]`.
-Vérifier / lister :
-
-```powershell
-& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" showvminfo "<nom_vm>" | Select-String "CPU"
-& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" list cpu-profiles
-```
-
-Source : manuel VirtualBox, section *VBoxManage modifyvm* —
-https://www.virtualbox.org/manual/topics/vboxmanage.html#vboxmanage-modifyvm
-
-### 55.4 Kernel panic = PID 1 est mort
-
-`Kernel panic - not syncing: Attempted to kill init!` = l'équivalent du BSOD Windows : le noyau s'arrête
-car **PID 1 (init/systemd) est mort**. Rappel : **PID 1 ne doit jamais mourir** (même criticité que le
-PID 1 d'un conteneur). Causes typiques en VM : RAM insuffisante, exigence CPU non satisfaite.
-
----
-
-## 56. Partitionnement, systèmes de fichiers & LVM
-
-### 56.1 Les 4 décisions d'une install serveur
-
-1. **Distribution** (Debian/Ubuntu vs Red Hat/Rocky/Alma)
-2. **Support d'installation** : ISO branchée en VM, ou **clé USB amorçable** (Rufus/Etcher/`dd`) pour une machine physique
-3. **Découpage du disque** (partitions classiques vs **LVM**)
-4. **Reproduire l'install** : preseed (Debian), autoinstall (Ubuntu), **Kickstart** (Red Hat), **cloud-init** (cloud/EC2) — le cœur DevOps, pont vers Ansible/Terraform
-
-> En VM, l'ISO se branche directement (lecteur optique virtuel) → pas de clé USB. La clé USB amorçable
-> sert à démarrer une **machine physique** vide. Côté cloud, jamais nécessaire (image + cloud-init).
-
-### 56.2 Les partitions de base (install EFI)
-
-| Partition | Rôle |
-|---|---|
-| **ESP** | démarrage UEFI (contient GRUB), montée sur `/boot/efi` — n'existe qu'en mode EFI |
-| **ext4** (`/`) | système de fichiers Linux (OS + données). Debian/Ubuntu = ext4 ; Red Hat = souvent **XFS** |
-| **swap** | rallonge de RAM sur disque (quand la RAM est pleine) |
-
-### 56.3 LVM (Logical Volume Manager)
-
-Couche d'abstraction qui rend le stockage **élastique**. Trois étages :
-
-```
-Disques physiques ──> PV (Physical Volume) ──> VG (Volume Group, le "pool") ──> LV (Logical Volume)
-                                                                                   └─> formaté ext4/xfs, monté sur /, /var...
-```
-
-| Terme | C'est quoi |
-|---|---|
-| **PV** | un disque/partition donné à LVM |
-| **VG** | tous les PV réunis en un réservoir |
-| **LV** | "partition" élastique taillée dans le VG |
-
-**Superpouvoir : redimensionner à chaud** (sans reboot, sans repartitionner) :
-
-```bash
-lvextend -L +5G /dev/vg0/var    # agrandir le volume
-resize2fs /dev/vg0/var          # étendre le système de fichiers (ext4 ; xfs_growfs pour XFS)
-```
-
-Aussi : **ajouter un disque** au VG pour agrandir le pool, **snapshots** pour sauvegarder avant une
-opération risquée. Partitionnement classique = tailles **figées** → `/var` plein = repartitionner (risqué).
-LVM = quasi universel en prod, **testé en RHCSA/LFCS**. À l'install : option « Assisté - tout le disque avec LVM ».
-
----
-
-## 57. RHEL et ses rebuilds (AlmaLinux, Rocky) : compatibilité
-
-### 57.1 Le modèle
-
-**RHEL** (Red Hat Enterprise Linux) = distribution **payante** de référence en entreprise (support +
-stabilité 10 ans). Mais Linux est **open source** → Red Hat publie son code. Des **rebuilds** gratuits le
-**recompilent** : **AlmaLinux** et **Rocky Linux** = « RHEL, mais gratuit et communautaire ».
-
-### 57.2 Pourquoi la compatibilité est TOUT l'intérêt
-
-Les entreprises font tourner des logiciels **certifiés RHEL** (Oracle, SAP, bancaire). Un clone n'a de
-valeur que s'il garantit que ces logiciels tournent **à l'identique**. D'où deux niveaux de promesse :
-
-| Promesse | Signifie |
-|---|---|
-| **Binairement compatible** | un programme compilé pour RHEL s'exécute **tel quel** (même ABI), sans recompilation |
-| **Bug pour bug** | reproduit RHEL **à l'identique, bugs compris** (fidélité maximale) |
-
-### 57.3 Le tournant 2023 et les deux stratégies
-
-En **2023, Red Hat a restreint l'accès au code source** (réservé aux clients) pour freiner les clones.
-Réactions divergentes :
-
-| Rebuild | Stratégie | Terme |
-|---|---|---|
-| **Rocky Linux** | rester une **copie carbone** de RHEL | **bug pour bug** |
-| **AlmaLinux** | compatibilité **applicative**, s'autorise à corriger des bugs avant RHEL | **binairement compatible** |
-
-Le vocabulaire reflète donc un **choix stratégique**, pas un détail technique.
-
-### 57.4 Pourquoi ça compte en DevSecOps
-
-- Proposer du **RHEL gratuit** (Alma/Rocky) quand le support officiel n'est pas requis.
-- Comprendre les **images de base** de conteneurs (`rockylinux:9`, `almalinux:10`…).
-- La compatibilité = **réduction de risque** : les applis certifiées RHEL tournent sans surprise.
-- Les deux ISO existent aussi en variante **`x86_64_v2`** (CPU plus anciens) tout en restant la v10 — voir §55.
-
----
-
-## 58. Installer un OS : VM (ISO) vs clé USB bootable (bare-metal)
-
-### 58.1 Les 4 étapes d'une install bare-metal
-
-1. **ISO** téléchargée + **vérifiée** (SHA-512 + GPG, cf. §50)
-2. **Écrire l'ISO sur une clé USB** (la rendre bootable)
-3. **Booter la machine cible** sur la clé (menu de boot du firmware)
-4. **Installer** (identique à une VM : clavier, partitionnement/LVM, tasksel, GRUB)
-
-### 58.2 Graver la clé USB
-
-| Outil | OS | Sûreté |
-|---|---|---|
-| **Rufus** (rufus.ie) | Windows | ✅ ne liste que les clés **amovibles** → ne peut pas toucher le disque système |
-| `dd if=x.iso of=/dev/sdX bs=4M` | Linux | ⚠️ **dangereux** : mauvais `/dev/sdX` = disque système écrasé, **sans confirmation**. Vérifier avec `lsblk` d'abord |
-
-La gravure **efface toute la clé** (≥ 4 Go). En UEFI : Rufus gère le mode, parfois désactiver **Secure Boot**.
-
-### 58.3 Booter sur la clé
-
-Au démarrage, touche du **menu de boot** (souvent **F12/F11/Échap/F2/Suppr**, affichée brièvement) →
-choisir la clé USB. Équivalent physique de l'**ordre d'amorçage** réglé dans VirtualBox.
-
-### 58.4 VM vs bare-metal
-
-| Étape | VirtualBox | Bare-metal (USB) |
-|---|---|---|
-| Support | ISO branchée (virtuel) | clé USB gravée |
-| Boot | ordre d'amorçage VirtualBox | menu de boot du BIOS/UEFI |
-| Disque cible | `.vdi` **isolé** (zéro risque) | **vrai disque** ⚠️ |
-| Install | identique | identique |
-
-> **⚠️ Danger n°1 (bare-metal) :** à l'étape partitionnement, choisir le **mauvais disque** efface l'OS
-> existant (Windows inclus). Risque **inexistant** en VM. N'installer en bare-metal que sur une machine
-> **dédiée/sacrifiable**, jamais sur son poste principal.
-
-### 58.5 Rappel isolation WSL
-
-WSL est isolé de Windows **sauf** sous **`/mnt/c/...`** = le vrai disque Windows monté. Un `rm` sur
-`/mnt/c/` supprime de vrais fichiers Windows. Les commandes sur le système WSL propre (`/home`, `/`)
-n'ont aucun impact sur Windows.
-
----
-
-## 59. Vagrant : des VM reproductibles en code
-
-### 59.1 Le rôle
-
-**Vagrant automatise la création de VM reproductibles.** Au lieu de cliquer dans VirtualBox (ISO,
-installateur, réseau, SSH), on décrit la VM dans un **`Vagrantfile`** et `vagrant up` la fournit prête.
-C'est de l'**Infrastructure as Code** pour le poste de dev (pendant cloud = Terraform). Vagrant pilote
-VirtualBox (le « provider »).
-
-### 59.2 La « box »
-
-Une **box** = une VM **déjà installée** (image toute faite, téléchargée depuis Vagrant Cloud). Plus
-besoin d'ISO ni d'installateur : `debian/trixie64` est déjà un Debian prêt, cloné instantanément.
-
-### 59.3 Le Vagrantfile
-
-```ruby
-Vagrant.configure("2") do |config|
-  config.vm.box = "debian/trixie64"
-  config.vm.hostname = "web-server"
-  config.vm.network "private_network", ip: "192.168.56.10"
-  config.vm.provider "virtualbox" do |vb|
-    vb.memory = 2048
-    vb.cpus = 2
-  end
-  config.vm.provision "shell", inline: "apt update && apt install -y nginx"
-end
-```
-
-### 59.4 Les commandes
-
-```bash
-vagrant up        # créer + démarrer
-vagrant ssh       # se connecter (SSH auto-configuré, pas de port forwarding manuel)
-vagrant halt      # éteindre
-vagrant destroy   # supprimer (repartir propre)
-```
-
-### 59.5 Intérêt DevOps & nuance
-
-- **IaC** : environnement décrit dans un fichier versionnable (Git).
-- **Reproductibilité** : `vagrant up` donne la même VM pour tout le monde.
-- **Multi-VM** : un Vagrantfile peut lancer plusieurs VM → idéal pour pratiquer **Ansible** (1 contrôleur + N cibles).
-- **Jetable** : `destroy` + `up` en secondes → expérimenter sans peur.
-
-> Nuance : Vagrant **cache** l'install (pas d'ISO/partitionnement). Pour **apprendre** l'install, la faire
-> à la main une fois est formateur ; Vagrant évite ensuite de la refaire 50 fois. Ordre : manuel d'abord, Vagrant ensuite.
-
----
-
-## 60. Les 3 couches de l'automatisation (carte mentale)
-
-Chaque outil agit à un **moment différent** du cycle de vie d'une machine.
-
-```
-1. CRÉER la machine        → Terraform (cloud)  / Vagrant (local)
-2. INSTALLER l'OS          → preseed / Kickstart / autoinstall   (ou box pré-installée + cloud-init au 1er boot)
-3. CONFIGURER l'intérieur  → Ansible
-```
-
-| Couche | Question | Outils |
-|---|---|---|
-| **1. Infra** | « crée-moi une **machine** » | **Terraform** (cloud/prod), **Vagrant** (VM locale de dev) |
-| **2. Install OS** | « installe l'**OS** dessus » | **preseed** (Debian), **Kickstart** (Red Hat), **autoinstall** (Ubuntu), **cloud-init** (1er boot) |
-| **3. Config** | « configure ce qu'il y a **dedans** » | **Ansible** (paquets, users, services, fichiers) |
-
-**Analogie maison** : Terraform/Vagrant **construisent la maison** ; preseed/Kickstart/cloud-init = la
-**livraison standard** (OS de base) ; Ansible **meuble et aménage** (nginx, users, firewall…).
-
-### Distinctions à retenir
-
-- **Vagrant vs preseed/Kickstart** : Vagrant **saute l'install** (utilise une **box** déjà installée) ;
-  preseed/Kickstart **automatisent l'install elle-même** (répondre à l'installateur). cloud-init
-  **configure au 1er boot** (ce qui configure un EC2).
-- **Vagrant vs Terraform** : même idée (infra as code), échelle différente — Vagrant = **labo local**,
-  Terraform = **vraie infra cloud** (réseaux, bases, N VM).
-- **Vagrant vs Ansible** : **complémentaires**. Vagrant **crée** la VM, Ansible **configure l'intérieur**
-  (Ansible ne crée pas de VM). Vagrant peut **appeler Ansible** comme provisioner.
-
-### Affiner la carte : cloud-init vs Ansible, et la couche 2 sautée
-
-**cloud-init vs Ansible** (même couche 3 = configurer, mais cousins, pas jumeaux) :
-
-| | cloud-init | Ansible |
-|---|---|---|
-| Quand | **une fois**, au 1er boot | quand on veut, répété |
-| D'où | de **l'intérieur** de la machine | de **l'extérieur** (push SSH) |
-| Puissance | basique (bootstrap) | complet (rôles, boucles, N machines) |
-
-→ souvent combinés : cloud-init amorce (Python + clé SSH) puis **passe le relais à Ansible**.
-
-**La couche 2 (install OS) est souvent SAUTÉE** : Vagrant (box) et Terraform (AMI/image cloud) partent
-d'**images déjà installées** → l'OS est déjà sur le disque, pas besoin d'autoinstall/preseed/Kickstart.
-Ces derniers servent quand il n'y a **pas d'image toute faite** : **bare-metal / disque vide**.
-
-### La carte complète
-
-| Couche | Rôle | Outils | Analogie maison |
-|---|---|---|---|
-| **1** | créer la machine (CPU/RAM/disque) | Terraform, Vagrant | le terrain + la coquille |
-| **2** | installer l'OS (souvent sautée si image prête) | autoinstall, preseed, Kickstart | construire la maison |
-| **3** | configurer | cloud-init (express 1x), Ansible (complet, continu) | emménager |
-
-> Une « machine » créée en couche 1 inclut toujours un **disque** (stockage). Avec Vagrant/Terraform, ce
-> disque vient **déjà rempli** d'un OS (box/image) → couche 2 sautée. Un disque **vide** exige la couche 2.
-
----
-
-## 61. autoinstall / preseed / Kickstart / cloud-init (install non interactive)
-
-Automatiser l'**installation de l'OS** = fournir à l'installateur un fichier de réponses, lu au démarrage.
-Un par famille d'installateur (cf. §56.1, §60) :
-
-| Fichier | Installateur | Distribution | Format |
-|---|---|---|---|
-| **autoinstall** (`user-data`) | Subiquity | Ubuntu | YAML (cloud-init) |
-| **preseed** | debian-installer | Debian | clés `d-i ...` |
-| **Kickstart** (`ks.cfg`) | Anaconda | RHEL/Rocky/Alma | directives Kickstart |
-| **cloud-init** | — | tous / cloud | YAML, au **1er boot** (configure un EC2) |
-
-### 61.1 Exemple autoinstall (Ubuntu)
-
-```yaml
-#cloud-config
-autoinstall:
-  version: 1
-  identity:
-    hostname: srv01
-    username: ubuntu
-    password: "$6$..."     # hash via: openssl passwd -6
-  ssh:
-    install-server: true
-    allow-pw: false
-```
-
-- **1ère ligne `#cloud-config` obligatoire**.
-- Mot de passe **jamais en clair** → **hash** `$6$...` (SHA-512) généré par `openssl passwd -6`.
-- `allow-pw: false` = SSH par **clé** uniquement (durcissement).
-
-### 61.2 Où le placer / le lancer
-
-- Fichiers **`user-data`** + **`meta-data`** (ce dernier peut être vide).
-- Méthode **NoCloud** : les mettre sur un support étiqueté **`cidata`** (petite ISO/USB), attaché comme
-  2e lecteur ; Subiquity le détecte. Parfois ajouter `autoinstall` aux paramètres noyau au menu GRUB.
-- Méthode **HTTP** : `python3 -m http.server`, puis au boot `autoinstall ds=nocloud-net;s=http://<ip>:8000/`.
-
-> Puissant mais **fiddly**. Pour s'entraîner vite sur des VM, **Vagrant** (box pré-installée) donne le même
-> résultat en `vagrant up`. autoinstall/preseed/Kickstart = la vraie compétence pour le **bare-metal/cloud** en entreprise.
-
-### 61.3 Noms de fichiers par famille
-
-| Famille | Fichier(s) | Extension | Nom imposé ? | Fourni via |
-|---|---|---|---|---|
-| **Ubuntu** (autoinstall) | **`user-data`** + **`meta-data`** | **aucune** | ✅ **strict** (détecté par le support `cidata`) | image/USB `cidata` ou HTTP |
-| **Debian** (preseed) | **`preseed.cfg`** | `.cfg` | ❌ libre | boot `preseed/url=http://.../preseed.cfg` |
-| **RHEL/Alma** (Kickstart) | **`ks.cfg`** | `.cfg` | ❌ libre | boot `inst.ks=http://.../ks.cfg` |
-
-Validateurs : `cloud-init schema --config-file user-data` (Ubuntu/cloud-init), `ksvalidator -v RHEL10 ks.cfg` (pykickstart).
-
-### 61.4 Deux installateurs ISO = deux ISO distinctes
-
-Une install automatisée depuis ISO utilise **2 ISO séparées** :
-
-| ISO | Origine | Rôle |
-|---|---|---|
-| ISO de la distrib (Ubuntu…) | **téléchargée** (~2-3 Go) | **quoi** installer (l'installateur) |
-| ISO `cidata` | **fabriquée** (user-data + meta-data) (~Ko) | **comment** (les réponses) |
-
-Les deux sont attachées à la VM (2 lecteurs optiques). L'install se fait **dans une NOUVELLE VM** (pas sur
-l'hôte ni dans WSL) : WSL/Windows ne sert qu'à **écrire et valider** le fichier (atelier). Créer/valider un
-fichier **n'installe rien** (recette en attente) — contrairement à `vagrant up` qui **agit**.
-
-### 61.5 Install (Job 1) vs cloud-init (Job 2) — et la réutilisabilité
-
-Deux jobs distincts, souvent confondus :
-
-| Job | Quand | Même pour les 3 familles ? |
-|---|---|---|
-| **Job 1 — installer l'OS** (autoinstall/preseed/Kickstart) | pendant l'install | ❌ **3 formats incompatibles** |
-| **Job 2 — configurer** (cloud-init : users, paquets, SSH, fuseau) | au **1er boot** | ✅ **universel** |
-
-**Scénarios :**
-- **Install ISO** (VM/bare-metal) : Job 1 obligatoire ; cloud-init (Job 2) optionnel.
-- **Image cloud** (EC2) : **pas d'install** → **cloud-init SEUL** (collé dans « user data » de la console).
-
-**Imbriqué vs séparé (principe DRY) :** Ubuntu autorise à **imbriquer** le cloud-init dans l'autoinstall
-(sous-clé `autoinstall.user-data:`) → pratique pour une install Ubuntu **jetable**, mais **non réutilisable**
-(Debian/RHEL/cloud ne lisent pas `autoinstall:`). Pour **réutiliser** la config partout, garder le
-**cloud-init dans un fichier séparé et autonome** (`#cloud-config`), appliqué sur n'importe quelle famille
-ou instance cloud. Job 1 = spécifique par famille ; Job 2 = **un seul fichier commun** réutilisable.
-
----
-
-## 62. Liens : physique (hard) vs symbolique
-
-Un **inode** = la structure qui contient les **données** d'un fichier ; un **nom** pointe vers un inode.
-
-| | Hard link (`ln a b`) | Lien symbolique (`ln -s a b`) |
-|---|---|---|
-| Nature | **2e nom** pour le même inode | fichier qui **pointe vers un chemin** |
-| Même inode ? | ✅ oui (même numéro) | ❌ non (inode distinct) |
-| Traverse les disques/FS | ❌ non (même filesystem) | ✅ oui |
-| Pointe vers un dossier | ❌ non | ✅ oui |
-| Se casse si la cible part | ❌ non | ⚠️ oui (lien mort) |
-| Visible (`ls -l` montre `→`) | ❌ non | ✅ oui |
-
-**Règles `ln` (ordre) :** `ln SOURCE NOUVEAU_NOM` — la **source doit exister**, le **nouveau nom ne doit pas**
-(sinon `File exists` ; `-f` écrase). Comme `cp`/`mv` : « DE → VERS ». On **ne crée pas** le 2e fichier avant.
-Le compteur de liens (après les permissions) = nombre de noms ; les données ne disparaissent qu'à **0**.
-
-**Usages réels :** le **symbolique domine** (`/boot/vmlinuz`, usr-merge, `systemctl enable`, nginx
-`sites-enabled`, `/etc/alternatives`, déploiement `current →`). Le **physique** sert surtout aux
-**sauvegardes dédupliquées** (rsync `--link-dest`, Time Machine).
-
-## 63. Déploiement & rollback
-
-### 63.1 Deux mondes
+### 49.1 Deux mondes
 
 | | Traditionnel (app sur VM) | Conteneurs (ton cas) |
 |---|---|---|
@@ -4970,14 +4279,16 @@ Le compteur de liens (après les permissions) = nombre de noms ; les données ne
 `/opt` = convention FHS pour les apps déposées **hors** gestionnaire de paquets (le CI y copie les
 releases). Git versionne le **code**, le CI/CD **orchestre**, le symlink/digest fait la **bascule**.
 
-### 63.2 Rollback : jamais magique
+### 49.2 Rollback : jamais magique
 
 - **Manuel** : une commande (repointer le symlink / relancer l'ancien digest).
 - **Automatique** : exige un **health check** après déploiement **+** une logique de revert si échec
   (script `if ! curl -f /health → revert`, ou orchestrateur : Kubernetes `rollout undo`, Argo Rollouts,
   AWS CodeDeploy auto-rollback). Toujours un **script/config**, jamais automatique par défaut.
 
-## 64. Load balancer / reverse proxy : HAProxy
+---
+
+## 50. Load balancer / reverse proxy : HAProxy
 
 Répartit le trafic entrant sur plusieurs serveurs backend, en vérifiant leur santé. Cousins : **Traefik**
 (intégration Docker), **nginx**. Structure de `haproxy.cfg` :
@@ -4993,7 +4304,7 @@ Répartit le trafic entrant sur plusieurs serveurs backend, en vérifiant leur s
 Les **noms** (`http_front`, `web_backend`, `stats`) sont **libres** (mais cohérents entre `default_backend`
 et `backend`). `mode http` (web, lit les URL/headers) **ou** `mode tcp` (bases, chiffré, L4).
 
-**Health checks (lien avec le rollback §63.2) :**
+**Health checks (lien avec le rollback §49.2) :**
 ```
 backend web_backend
     balance roundrobin
@@ -5015,30 +4326,9 @@ backend web_backend
 = catégories libres ; niveau = `emerg>alert>crit>err>warning>notice>info>debug`. **4 timeouts** = 4 phases
 (connect / client idle / server / http-request anti-Slowloris).
 
-## 65. Gestion de fichiers : apt vs /opt, et le mythe /tmp
+---
 
-### 65.1 `apt`/`dnf` (chemins gérés) vs `/opt` (dépôt manuel)
-
-| | `apt`/`dnf` | `/opt` |
-|---|---|---|
-| Qui décide les chemins | **le paquet** (fixe : `/usr`, `/etc`, `/var`) | **toi/ton script** |
-| Dossier courant compte ? | ❌ jamais | n'importe où si tu ne précises pas (`tar -C /opt`) |
-| Suivi / désinstall | base de données, `apt remove` | manuel (`rm -rf`) |
-
-`/opt` = convention pour les apps **hors** gestionnaire de paquets. Rien n'y va automatiquement.
-
-### 65.2 Le mythe `/tmp = RAM vidé au reboot` (souvent FAUX)
-
-Ça **dépend de la distro** (vérifier : `df -Th /tmp`) :
-- **Ubuntu 24.04** : `/tmp` = **dossier sur disque** (ext4), vidé par **systemd-tmpfiles** (règle `D /tmp ... 30d`) — pas la RAM.
-- **Debian 13 / Fedora / Arch** : `/tmp` = **tmpfs** (RAM) → vidé au reboot.
-- **AlmaLinux 10** : `/tmp` sur disque, règle `q ... 10d` (pas de `D`) → **survit au reboot**, purge >10j.
-
-Règles tmpfiles : `D` = vider au boot ; `q`/`Q` = ne pas vider ; `#` = désactivé ; `30d` = purge les vieux
-fichiers. **Ne jamais compter sur le reboot pour nettoyer** ; créer les temporaires avec **`mktemp`**
-(nom unique → anti-collision et anti-attaque par lien symbolique).
-
-## 66. Méthode : apprendre une config (HAProxy, nginx, systemd, k8s…)
+## 51. Méthode : apprendre une config (HAProxy, nginx, systemd, k8s…)
 
 **Ne pas tout mémoriser.** Maîtriser **la structure** (les blocs + le flux) et **le rôle** de chaque bloc ;
 **chercher** le nom exact des options (`man`, doc officielle). Partir d'un **exemple officiel qui marche**
@@ -5047,7 +4337,9 @@ et **adapter** (comme pour `partman`), jamais réécrire de mémoire. Distinguer
 options courantes rentrent **avec la pratique**. En certif (RHCSA/LFCS) et au travail : la **doc est dispo** —
 on teste la **logique**, pas la récitation.
 
-## 67. Debug réseau : « No route to host » intermittent (ARP flux)
+---
+
+## 52. Debug réseau : « No route to host » intermittent (ARP flux)
 
 **Cas vécu (lab bastion) :** SSH et HAProxy voyaient les VM internes tantôt UP, tantôt `No route to host`
 (échec puis succès au retry). Les VM **n'étaient pas mortes** — connectivité **intermittente**.
@@ -5067,9 +4359,9 @@ reboot, vérifier `ping -c10 <ip>` = **0% de perte**. (Alternative avancée : `a
 
 ---
 
-## 68. Scalabilité vs Haute Disponibilité (HA) — et les couches
+## 53. Scalabilité vs Haute Disponibilité (HA) — et les couches
 
-### 68.1 Deux concepts distincts (souvent confondus)
+### 53.1 Deux concepts distincts (souvent confondus)
 
 | Concept | But | Condition |
 |---|---|---|
@@ -5081,7 +4373,7 @@ Plusieurs IP sur **une seule VM** = **PAS de HA** (un crash tue tout) — c'est 
 jamais de la disponibilité. Idéal : hôtes physiques, voire zones/datacenters différents. Un backend à
 **1 seul serveur** (ex. `static_backend`) n'est pas HA non plus.
 
-### 68.2 Les couches de redondance (ne pas confondre)
+### 53.2 Les couches de redondance (ne pas confondre)
 
 | Mécanisme | Protège contre | Couche | Portée |
 |---|---|---|---|
@@ -5092,7 +4384,9 @@ jamais de la disponibilité. Idéal : hôtes physiques, voire zones/datacenters 
 → **bond protège un câble, HAProxy protège un serveur.** « Plusieurs IP sur 1 VM » ne fait ni l'un ni
 l'autre (alias sur une machine unique = aucune redondance réelle).
 
-## 69. Sessions derrière un load balancer & HA
+---
+
+## 54. Sessions derrière un load balancer & HA
 
 Problème : un panier stocké **sur** un serveur web est perdu si les requêtes changent de serveur.
 
@@ -5120,9 +4414,11 @@ backend web_backend
     server web2 X.X.X.X:80 check cookie web2
 ```
 
-## 70. Routage par path & HAProxy manuel vs Ingress Controller
+---
 
-### 70.1 Routage par URL (path-based) avec ACL
+## 55. Routage par path & HAProxy manuel vs Ingress Controller
+
+### 55.1 Routage par URL (path-based) avec ACL
 
 ```haproxy
 frontend http_front
@@ -5141,7 +4437,7 @@ indépendamment (API lourde = 3 serveurs, statique léger = 1). **Anti-patterns 
 sans whitelist (Host header attack) ; oublier `default_backend` ; ne pas normaliser les chemins
 (`/api/../admin`).
 
-### 70.2 VM traditionnel vs orchestrateur
+### 55.2 VM traditionnel vs orchestrateur
 
 | | VM traditionnel (lab actuel) | k8s / Swarm / Docker |
 |---|---|---|
@@ -5157,7 +4453,7 @@ métier (routage + LB), mode **dynamique**. L'équivalent k8s des ACL path = un 
 
 ---
 
-## 71. Health checks : shallow vs deep, inter/fall/rise, probes k8s
+## 56. Health checks : shallow vs deep, inter/fall/rise, probes k8s
 
 « Debout » ≠ « en bonne santé » : un serveur peut répondre alors que sa **DB est déconnectée** ou son
 **disque plein**. Un **check TCP** ne le voit pas.
@@ -5200,14 +4496,14 @@ Même concept via les **probes** : **liveness** (faut-il **redémarrer** le pod 
 
 ---
 
-## 72. HTTPS/TLS sur HAProxy (terminaison, certificat, durcissement)
+## 57. HTTPS/TLS sur HAProxy (terminaison, certificat, durcissement)
 
-### 72.1 SSL vs TLS
+### 57.1 SSL vs TLS
 
 **SSL** (Secure Sockets Layer) = ancien, **obsolète** (SSL 1/2/3 troués). **TLS** (Transport Layer
 Security) = le successeur moderne (TLS 1.2 / **1.3**). On dit « SSL » par habitude, mais on utilise **TLS**.
 
-### 72.2 Terminaison TLS vs pass-through
+### 57.2 Terminaison TLS vs pass-through
 
 | Mode | HAProxy fait quoi | Quand |
 |---|---|---|
@@ -5222,7 +4518,7 @@ Client --HTTPS--> HAProxy (déchiffre) --HTTP--> web1/web2
                          └─ ajoute X-Forwarded-Proto: https
 ```
 
-### 72.3 Directives du frontend HTTPS
+### 57.3 Directives du frontend HTTPS
 
 ```haproxy
 frontend http_front
@@ -5241,7 +4537,7 @@ frontend http_front
 | `redirect scheme https unless { ssl_fc }` | force HTTP → HTTPS |
 | `X-Forwarded-Proto https` | dit au backend « l'origine était HTTPS » (HAProxy lui parle en HTTP clair) |
 
-### 72.4 Générer le certificat
+### 57.4 Générer le certificat
 
 **Lab (auto-signé)** — pas d'intermédiaire ; le navigateur avertira (pas de CA de confiance) :
 ```bash
@@ -5262,7 +4558,7 @@ cat site.crt site.key > site.pem                     # auto-signé (pas d'interm
 ```
 L'**intermédiaire** relie le cert à la CA racine (les navigateurs ont besoin de toute la chaîne).
 
-### 72.5 Durcissement TLS (section `global`)
+### 57.5 Durcissement TLS (section `global`)
 
 ```haproxy
 global
@@ -5283,7 +4579,7 @@ global
 `bind` = côté **client** ; `server` = côté **backend** (seulement si re-chiffrement vers backends HTTPS).
 100 % clients modernes → `ssl-min-ver TLSv1.3`. Durcir = n'autoriser que le moderne (anti-rétrogradation).
 
-### 72.6 Appliquer (toujours valider avant)
+### 57.6 Appliquer (toujours valider avant)
 
 ```bash
 sudo systemctl reset-failed haproxy      # si systemd a abandonné (5 essais)
@@ -5294,9 +4590,9 @@ curl -k https://localhost/               # -k accepte l'auto-signé
 
 ---
 
-## 73. Durcir HAProxy : rate limiting, headers, blocage, métriques
+## 58. Durcir HAProxy : rate limiting, headers, blocage, métriques
 
-### 73.1 Rate limiting (anti-flood par IP)
+### 58.1 Rate limiting (anti-flood par IP)
 
 ```haproxy
 stick-table type ip size 100k expire 30s store http_req_rate(10s)
@@ -5306,7 +4602,7 @@ http-request deny deny_status 429 if { sc_http_req_rate(0) gt 50 }
 - `stick-table` : table de compteurs par IP · `track-sc0 src` : compte par IP source.
 - Au-delà de 50 req / 10 s → **429 Too Many Requests**. Commencer **conservateur** (NAT d'entreprise = plusieurs users derrière une IP).
 
-### 73.2 Headers de sécurité (réponses)
+### 58.2 Headers de sécurité (réponses)
 
 ```haproxy
 http-response set-header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
@@ -5316,7 +4612,7 @@ http-response set-header Content-Security-Policy "default-src 'self'; ..."
 ```
 HSTS (force HTTPS), X-Frame-Options (anti-clickjacking), X-Content-Type-Options (anti MIME-sniffing), CSP (anti-XSS).
 
-### 73.3 Blocage path / IP
+### 58.3 Blocage path / IP
 
 ```haproxy
 acl chemin_admin path_beg /admin
@@ -5326,7 +4622,7 @@ http-request deny if blocked_ips
 ```
 Ordre des `http-request` = de haut en bas → mettre les **deny AVANT** le redirect. Blocage dynamique sans reload = socket admin (`socat`), puis reporter l'IP dans le fichier.
 
-### 73.4 ⚠️ LE piège : modif de config = `reload`, PAS `start`
+### 58.4 ⚠️ LE piège : modif de config = `reload`, PAS `start`
 
 | Commande | Service déjà lancé |
 |---|---|
@@ -5336,7 +4632,7 @@ Ordre des `http-request` = de haut en bas → mettre les **deny AVANT** le redir
 
 **Symptôme vécu :** règles présentes dans le fichier mais inactives (`/admin` → 302 au lieu de 403, pas de headers) = config **jamais rechargée** (le process tournait sur l'ancienne). Réflexe : après CHAQUE édition → **`haproxy -c -f cfg`** puis **`systemctl reload`**.
 
-### 73.5 `haproxy -c` : WARNING ≠ ERROR
+### 58.5 `haproxy -c` : WARNING ≠ ERROR
 
 - **`[ALERT]`** = erreur **fatale** → refuse de démarrer (ex. certificat manquant).
 - **`[WARNING]`** = avertissement **non bloquant** → la config **marche**.
@@ -5345,7 +4641,7 @@ Exemples de warnings : `log-format` **et** `option httplog` ensemble (httplog é
 
 **Quel format de log garder ?** `option httplog` = **standard, lisible** (⭐ lab) ; `log-format` JSON = **structuré, parsable** (prod avec agrégation Loki/ELK). Pour un lab : garder `option httplog`, supprimer la ligne `log-format`.
 
-### 73.6 Endpoint de métriques Prometheus
+### 58.6 Endpoint de métriques Prometheus
 
 ```haproxy
 frontend prometheus
@@ -5364,9 +4660,9 @@ ss -tlnp | grep 8405       # Local Address = sur quelle IP ça écoute vraiment
 
 ---
 
-## 74. Runbook HAProxy (exploitation & dépannage)
+## 59. Runbook HAProxy (exploitation & dépannage)
 
-### 74.1 Commandes du quotidien
+### 59.1 Commandes du quotidien
 
 ```bash
 sudo /usr/local/sbin/haproxy -c -V -f /etc/haproxy/haproxy.cfg   # valider (verbose), AVANT tout reload
@@ -5376,21 +4672,21 @@ sudo ss -tlnp | grep haproxy         # ports d'écoute (sudo obligatoire, voir 7
 curl -v http://localhost/            # tester une requête (verbose)
 ```
 
-### 74.2 `-c` vs reload (rappel) + socket master
+### 59.2 `-c` vs reload (rappel) + socket master
 
 - `haproxy -c -V` = valide + affiche les détails. **Toujours avant un reload.**
 - La socket **admin** refuse `reload` (`Unknown command`). Le reload « à la main » passe par la socket
   **master** (`echo "reload" | socat stdio /run/haproxy/master.sock`, nécessite `-S` au lancement).
   → En pratique, **`systemctl reload`** suffit.
 
-### 74.3 ⚠️ `ss | grep haproxy` renvoie vide → manque `sudo`
+### 59.3 ⚠️ `ss | grep haproxy` renvoie vide → manque `sudo`
 
 HAProxy tourne sous l'user `haproxy` (privilèges abandonnés). **Sans `sudo`, `ss -p` masque le nom du
 process** des sockets qui ne t'appartiennent pas → `grep haproxy` ne trouve rien (alors que ça écoute).
 Fix : **`sudo ss -tlnp | grep haproxy`**, ou grep par port : `ss -tlnp | grep -E ':80|:443|:8405'`.
 (Même principe que voir un process d'un autre user : détails = `sudo`.)
 
-### 74.4 Tableau de dépannage
+### 59.4 Tableau de dépannage
 
 | Symptôme | Cause probable | Solution |
 |---|---|---|
@@ -5398,14 +4694,14 @@ Fix : **`sudo ss -tlnp | grep haproxy`**, ou grep par port : `ss -tlnp | grep -E
 | `cannot bind (Permission denied) :80` | lancé sans root | laisser systemd lancer en root, `user/group` dans `global` abandonnent les droits |
 | `Unknown command: 'reload'` sur la socket | envoyé à `admin.sock` | socket **master** (`-S`) ou `systemctl reload` |
 | `haproxy: command not found` (sudo, RHEL) | `/usr/local/sbin` hors `secure_path` | chemin complet `/usr/local/sbin/haproxy` |
-| Serveur DOWN dans les stats | health check échoue | `/health` doit répondre **200** (cf. §51, §71) |
+| Serveur DOWN dans les stats | health check échoue | `/health` doit répondre **200** (cf. LINUX.md §3, §56) |
 | Pas de load balancing | un seul serveur UP | vérifier les health checks des autres |
 | Erreur **503** | tous les serveurs DOWN | connectivité réseau aux backends |
 | Cookie de session qui change | mauvaise config `cookie` | vérifier `cookie` sur chaque `server` |
 
-> `curl` code **`000`** = pas de réponse HTTP (TLS rejeté sans `-k`, connexion refusée, DNS…), pas un code HTTP (cf. §73).
+> `curl` code **`000`** = pas de réponse HTTP (TLS rejeté sans `-k`, connexion refusée, DNS…), pas un code HTTP (cf. §58).
 
-### 74.5 Socket d'administration (runtime API) — agir SANS reload
+### 59.5 Socket d'administration (runtime API) — agir SANS reload
 
 Activer dans `global` :
 ```haproxy
@@ -5421,467 +4717,15 @@ echo "disable server web_backend/web1" | sudo socat stdio /run/haproxy/admin.soc
 echo "enable server web_backend/web1"  | sudo socat stdio /run/haproxy/admin.sock   # réactiver
 ```
 → Idéal pour **maintenance / drain de connexions / debug** sans interruption. (La socket **admin** gère
-les serveurs/sessions ; le **reload** de config passe par la socket **master** ou `systemctl`, cf. §74.2.)
+les serveurs/sessions ; le **reload** de config passe par la socket **master** ou `systemctl`, cf. §59.2.)
 
-### 74.6 Mode diagnostic (`-dD`)
+### 59.6 Mode diagnostic (`-dD`)
 
 Config valide (`haproxy -c` passe) mais comportement bizarre → le mode diagnostic ajoute des
 avertissements sur les directives **suspectes ou obsolètes**, sans démarrer d'instance :
 ```bash
 sudo /usr/local/sbin/haproxy -dD -c -f /etc/haproxy/haproxy.cfg
 ```
-
----
-
-## 75. Systèmes de fichiers : classiques, union (Docker), CoW, spécialisés
-
-### 75.1 Les 3 familles
-
-| Famille | Exemples | CoW ? | Rôle |
-|---|---|---|---|
-| **Classiques** | ext4 (défaut Debian/Ubuntu), xfs (défaut RHEL) | ❌ | stocker des fichiers sur une partition (ton `/`) |
-| **Union (empilement)** | **OverlayFS** | ✅ (par couches) | socle des **images de conteneurs** |
-| **CoW natifs** | Btrfs (dans le noyau), ZFS (hors noyau) | ✅ (intégré) | snapshots/clones instantanés |
-
-### 75.2 Copy-on-write (CoW) : 2 sources
-
-**CoW = « ne copie pas tant qu'on n'écrit pas »** : données partagées ; à la 1ʳᵉ modif → copie privée du fichier changé.
-
-| Source du CoW | Qui le fournit | Marche sur |
-|---|---|---|
-| **Union** (OverlayFS) | le FS d'empilement **lui-même** | ext4/xfs (pas de CoW natif) |
-| **Natif** (Btrfs/ZFS) | **le FS lui-même** | si l'hôte est en Btrfs/ZFS |
-
-### 75.3 Docker : OverlayFS vs overlay2
-
-- **OverlayFS** = le FS d'empilement **du noyau** (la techno).
-- **overlay2** = le **pilote de stockage Docker** qui **utilise** OverlayFS (nom affiché par `docker info`).
-- → **Même chose, deux niveaux.** Le CoW de Docker vient de là, **par-dessus ext4/xfs** (pas besoin de Btrfs).
-
-```
-Docker → pilote overlay2 → OverlayFS (noyau) → ext4/xfs (hôte) → disque
-```
-Le pilote **dépend de l'hôte** : `overlay2` sur ext4/xfs (défaut, ~99%) ; `btrfs`/`zfs` seulement si l'hôte l'est.
-Vérifier : `docker info | grep -iE "storage driver|backing filesystem"`.
-
-### 75.4 Ce qu'on voit dans un conteneur
-
-Arbre Linux complet (`/etc`, `/bin`, `/usr`…) = **userland de l'IMAGE**, isolé par namespaces (≠ hôte).
-Mais le **NOYAU est partagé** avec l'hôte (différence clé conteneur vs VM).
-- `docker run debian cat /etc/os-release` → "Debian" (userland de l'image)
-- `docker run debian uname -r` → noyau de **l'hôte** (partagé)
-Dossiers spéciaux (hors image) : `/proc`,`/sys` (virtuels, noyau), `/dev` (minimal, injecté Docker), `/etc/hosts|resolv.conf` (réseau Docker).
-
-### 75.5 FS spécialisés
-
-| FS | Usage |
-|---|---|
-| **FAT32 / exFAT** | échange multi-OS (USB/SD) ; **FAT32 imposé pour l'ESP** (l'UEFI ne lit que ça, cf. §56/72) |
-| **tmpfs** | FS **en RAM**, volatil, pour `/tmp`, `/run` (cf. mythe `/tmp` §65) |
-| **F2FS** | optimisé **flash** (mobile, embarqué) |
-| **ZFS** | intégrité, snapshots, pools RAID-Z ; **hors noyau** (licence **CDDL** jugée incompatible GPL → module externe) |
-
-> Deux licences **libres** peuvent être **incompatibles entre elles** (ZFS CDDL vs noyau GPL) → ZFS reste hors du système standard ; Btrfs, lui, est **dans** le noyau.
-
----
-
-## 76. NFS : partage réseau, exports, le piège `no_subtree_check`, Swarm/K8s
-
-NFS (Network File System) = partager un dossier d'un serveur vers plusieurs clients, comme s'il était local. NFSv4.2 : **un seul port TCP 2049**, plus besoin de rpcbind/mountd/statd. Paquet : `nfs-kernel-server` (Debian/Ubuntu) **ou** `nfs-utils` (RHEL/Rocky/AlmaLinux, serveur **et** client).
-
-### 76.1 Exports (`/etc/exports`) et racine NFSv4
-
-Une racine (`fsid=0`) sert de point d'entrée ; les clients montent **relativement** à cette racine.
-
-```
-/srv/nfs         <RESEAU>/24(rw,sync,fsid=0,crossmnt,no_subtree_check)
-/srv/nfs/partage <RESEAU>/24(rw,sync,no_subtree_check,no_root_squash)
-/srv/nfs/projets <RESEAU>/24(ro,sync,no_subtree_check,all_squash)
-```
-→ `/srv/nfs/partage` se monte via `<IP_SERVEUR>:/partage` (relatif à `fsid=0`), **pas** `:/srv/nfs/partage`.
-Appliquer : `sudo exportfs -ra` · vérifier : `sudo exportfs -v`.
-
-| Option | Sens |
-|---|---|
-| `rw` / `ro` | lecture-écriture / lecture seule |
-| `sync` | écrit sur disque avant de répondre (toujours en prod) |
-| `fsid=0` | désigne la racine du pseudo-FS NFSv4 (**une seule** ligne) |
-| `root_squash` (défaut) | le root du client devient `nobody` (sécurité) |
-| `no_root_squash` | le root reste root (machines de confiance : Ansible…) |
-| `all_squash` | **tous** les utilisateurs deviennent `nobody` (partage public) |
-
-### 76.2 Le squash → propriétaire `nobody`
-
-Un fichier écrit affiché `nobody:nobody` côté serveur = **squash à l'œuvre** (voulu : un root client ne devient pas root serveur). Ce n'est **pas** un bug idmapd si les exports ont `root_squash`/`all_squash`.
-
-### 76.3 Piège de test : `tee` affiche TOUJOURS
-
-`echo x | sudo tee fichier` imprime `x` à l'écran **même si l'écriture échoue** (tee recopie stdin→stdout ; l'erreur part sur **stderr**). Donc l'affichage ne prouve **rien**.
-→ Tester une **interdiction** = vérifier le **résultat réel** + le **code retour** :
-```
-echo test | sudo tee /mnt/nfs-projets/x.txt ; echo "code=$?"
-```
-`code=0` = réussi ; `code≠0` + `Read-only file system` = refusé. (Même logique que `curl` sans `-k` → `000`, ou HAProxy non `reload`.)
-
-### 76.4 LE bug : `no_subtree_check` + même système de fichiers
-
-Observé : un partage **`ro`** laissait quand même écrire. Cause (documentée, man `exports`) :
-
-> `no_subtree_check` : le serveur vérifie seulement que le fichier est sur un **système de fichiers exporté**, pas dans le **sous-arbre exporté**.
-
-Si les 3 partages sont des **sous-dossiers du même système de fichiers** (ex. tout sur `/`), et que la racine `/srv/nfs` est exportée **`rw`** : écrire dans `projets` passe le test « le fichier est-il sur un FS exporté ? » → **oui via la racine `rw`** → autorisé. Le `ro` du *dossier* projets n'est jamais consulté.
-**Preuve** : les fichiers écrits via `no_root_squash` (partage) sortaient quand même `nobody:nobody` → ils étaient traités par les règles de **la racine** (`root_squash`), pas du sous-export.
-
-### 76.5 « Système de fichiers exporté » = un volume monté (pas un dossier)
-
-Pour NFS, « système de fichiers » = une **partition/volume formaté et monté** (une ligne `lsblk` avec `FSTYPE` + `MOUNTPOINT`), **pas** un répertoire. Si `findmnt /srv/nfs` ne renvoie rien → ce n'est pas un montage, juste un dossier de `/`. Tout `/srv/nfs/*` vit alors sur **un seul** volume → le `ro`/`rw` s'accroche au **volume**, qu'un parent `rw` écrase.
-
-### 76.6 Fix (lever l'ambiguïté)
-
-| Option | Comment | Portée |
-|---|---|---|
-| **`subtree_check`** | remplace `no_subtree_check` → le serveur vérifie le sous-arbre, le `ro` mord | garde la structure, mais perf/renommages fragiles |
-| **FS dédié** (bind mount ou **disque** séparé) | `mkfs.xfs /dev/sdX` + `mount … /srv/nfs/projets` → projets = son propre volume | **robuste, toutes distros** (méthode prod) |
-
-Avec un FS dédié, le test devient « le fichier est sur `sdX` ; `sdX` est exporté ? » → **oui, en `ro` seulement** → écriture refusée. Règle prod : **un export = un système de fichiers**.
-> Une config qui marche chez l'auteur d'un guide (ex. sur Ubuntu) peut **échouer ailleurs** (RHEL) : les exports imbriqués même-FS + `no_subtree_check` = comportement **dépendant du noyau**. Leçon : ne pas compter dessus.
-
-### 76.7 NFS pour Docker Swarm / Kubernetes (stockage partagé RWX)
-
-Besoin : derrière un load balancer, un fichier uploadé sur `web1` doit exister sur `web2` → **store partagé** (comme Redis pour les sessions, §69, mais pour les fichiers).
-
-- **Swarm** : volume NFS monté par chaque nœud.
-  ```
-  docker volume create --driver local --opt type=nfs \
-    --opt o=addr=<IP_SERVEUR>,rw,nfsvers=4 --opt device=:/partage data-partagee
-  ```
-- **Kubernetes** : PV/PVC en **`ReadWriteMany` (RWX)**.
-
-| accessMode | Sens | Techno |
-|---|---|---|
-| **RWO** (ReadWriteOnce) | 1 seul nœud | bloc (EBS, iSCSI, un disque) |
-| **ROX** (ReadOnlyMany) | plusieurs nœuds, lecture seule | configs/statique |
-| **RWX** (ReadWriteMany) | plusieurs nœuds lecture-écriture | **NFS**, EFS, CephFS |
-
-Le stockage **bloc** est **RWO** (un seul écrivain, sinon corruption — cf. iSCSI) ; **NFS = RWX natif**, d'où son usage quand plusieurs pods/nœuds écrivent le même dossier.
-⚠️ Pièges terrain : NFS = **SPOF** (serveur unique) → en prod, managé (**AWS EFS**, **Azure Files**, **GCP Filestore**) ou HA ; **jamais pour une base de données** (→ bloc RWO + réplication native) ; souvent remplacé par du **stockage objet (S3/MinIO)** pour les uploads.
-
-### 76.8 Identités : UID/GID numériques & idmapd
-
-NFS compare des **UID/GID numériques**, jamais des noms. Si `bob` = 1000 côté serveur et 1001 côté client → mauvais propriétaire. Deux approches : **synchroniser les UID/GID**, ou **idmapd** (traduit les noms).
-
-`/etc/idmapd.conf` :
-```
-[General]
-Domain = lab.local
-
-[Mapping]
-Nobody-User = nobody
-Nobody-Group = nobody
-```
-- **`Domain`** : on ne le **découvre pas**, on le **choisit** ; seule règle = **identique partout** (serveur + clients). Pas besoin d'un vrai domaine DNS (sauf Kerberos/AD). Lire celui en vigueur : **`nfsidmap -d`** (le lancer sur chaque machine pour comparer). Par défaut (non fixé), NFSv4 le devine du domaine DNS (`hostname -f`) → flou en lab → le fixer en dur.
-- **`Nobody-User`/`Nobody-Group`** : valeurs **locales à chaque distro** (c'est normal qu'elles diffèrent) — `nobody`/**`nobody`** sur AlmaLinux/RHEL (pas de `nogroup`), `nobody`/**`nogroup`** sur Debian/Ubuntu. Vérifier : `id nobody`, `getent group nobody nogroup`. Redémarrer : `sudo systemctl restart nfs-idmapd`.
-- **Nuance `sec=sys`** (sans Kerberos) : les noyaux récents passent souvent les **UID/GID numériques directement** → idmapd sert surtout à traduire des **noms** (et toujours en Kerberos). Un `nobody:nobody` dû au **squash** ne se corrige **pas** avec idmapd.
-
-### 76.9 Squash vs bug idmapd : comment distinguer (test décisif)
-
-Tous les fichiers en `nobody` ? Deux causes **très** différentes :
-
-| | **Squash** (voulu) | **Bug idmapd** |
-|---|---|---|
-| `ls` **local sur le serveur** | `nobody` (le fichier **est** nobody sur disque) | le **vrai** user (ex. `aya`) |
-| `ls` côté **client** | `nobody` | `nobody` |
-| Cause | `root_squash`/`all_squash` | `Domain` différent **ou** `nfs-idmapd` arrêté |
-| Correction | aucune (normal) | aligner `Domain`, relancer le service |
-
-→ **Le test qui tranche : regarder `ls` en LOCAL sur le serveur.** Si le fichier y est **déjà** `nobody`, c'est le **squash** (problème d'écriture, pas d'affichage). Le bug idmapd est un problème **d'affichage** : le serveur montre le vrai user, seul le client voit `nobody`.
-Indice bonus : un groupe affiché en **numéro brut** (`65534`) au lieu d'un nom = idmapd qui ne traduit pas ; un nom différent par distro (`nobody` vs `nogroup` pour le **même GID 65534**) = idmapd qui **marche**.
-Tester idmapd pour de vrai : écrire **en tant qu'utilisateur normal** (pas `sudo`) sur un export **sans squash**, l'utilisateur devant exister **des deux côtés** (idmapd mappe par **nom**) → le fichier doit garder ce nom, pas `nobody`.
-
-### 76.10 Remonter le partage : quand c'est utile (et quand c'est inutile)
-
-Le client **met en cache** les attributs (propriétaire) et les correspondances idmap → un changement n'apparaît pas en direct.
-
-| Tu as changé… | Démonter/remonter nécessaire ? |
-|---|---|
-| le `Domain` idmapd | ❌ non → `sudo nfsidmap -c` (vide le cache) suffit ; le cache attributs expire seul (`actimeo`) |
-| les **options d'export** serveur (`ro`/`rw`, squash, fsid) | ✅ oui → remontage propre, sinon le cache client **te trompe** (le piège `ro` du §76.4) |
-
-En **prod**, on évite l'`umount` (process actifs → `target is busy`) : on préfère `nfsidmap -c` ou laisser le cache expirer. Le démontage est surtout un **réflexe de lab**.
-
-### 76.11 Performances NFS : mesurer, puis régler (méthode en 3 temps)
-
-Règle d'or : **mesurer → changer UNE chose → re-mesurer**. Sans base, aucun gain n'est attribuable.
-
-**1) Benchmark de référence — côté CLIENT** (c'est l'expérience réelle du client) :
-```
-dd if=/dev/zero of=/mnt/nfs-partage/bench bs=1M count=100 oflag=direct   (écriture)
-dd if=/mnt/nfs-partage/bench of=/dev/null bs=1M iflag=direct             (lecture)
-```
-⚠️ Si client et serveur sont sur le **même hôte**, on mesure le **cache RAM**, pas le réseau. Bench réaliste = **client distant**, **jeu > RAM**, cache vidé : `echo 3 | sudo tee /proc/sys/vm/drop_caches`.
-
-**2) Tuning du montage — côté CLIENT** (les options de montage vivent côté client) :
-
-| Option | Rôle |
-|---|---|
-| `rsize=1048576` / `wsize=1048576` | blocs lus/écrits de 1 Mio → **moins d'allers-retours** réseau |
-| `noatime` | ne pas réécrire la date d'accès à chaque lecture (moins d'écritures) |
-| `nconnect=4` | **4 connexions TCP parallèles** (contourne la limite d'une seule, bridée par la latence) |
-| `_netdev` / `nofail` | attendre le réseau au boot / ne pas bloquer le démarrage si indisponible |
-
-**3) Tuning système (`sysctl`) — côté CLIENT ET SERVEUR** (une connexion TCP a 2 bouts) : agrandir les **tampons réseau** `net.core.rmem_max`/`wmem_max`.
-
-**Tampon (buffer)** = zone de RAM où les données **attendent** entre un côté rapide (réseau) et un côté lent (l'appli) — comme une **boîte aux lettres**. Plus elle est grande, moins l'émetteur fait de pauses → débit plus élevé. Loi : **débit ≈ taille du tampon ÷ latence** (produit bande-passante × délai). `rmem` = tampon de réception, `wmem` = tampon d'émission.
-
-## 77. `dd` : copie d'octets bas niveau (bench, images disque)
-
-`dd` copie des **octets bruts** d'une **entrée** vers une **sortie**, bloc par bloc. Le « copier-coller » bas niveau d'Unix.
-
-| Paramètre | Sens |
-|---|---|
-| **`if=`** | **i**nput **f**ile = d'où on **LIT** (entrée) |
-| **`of=`** | **o**utput **f**ile = où on **ÉCRIT** (sortie) |
-| `bs=1M` | **b**lock **s**ize = taille d'un bloc (1 Mio) |
-| `count=100` | nombre de blocs → 100 × 1 Mio = 100 Mio |
-| `oflag=direct` / `iflag=direct` | écriture/lecture **directe**, **contourne le cache RAM** (indispensable pour un vrai bench) |
-
-Fichiers spéciaux : **`/dev/zero`** = source infinie de zéros (générer des données) ; **`/dev/null`** = trou noir (jeter les données lues). Sortie `100+0 enregistrements` = 100 blocs complets, `+0` partiel.
-> ⚠️ Surnommé **« disk destroyer »** : `of=/dev/sda` **écrase le disque entier** sans confirmation. **Vérifier `of=` deux fois.**
-
-## 78. Bits, octets & caractères : encodage et compression
-
-| Unité | C'est quoi | Taille |
-|---|---|---|
-| **bit** | la plus petite info : **0 ou 1** | — |
-| **octet** (byte) | **8 bits** | 8 bits |
-| **caractère ASCII** (`A`) | **1 octet** | 8 bits |
-
-**Pourquoi pas 1 bit par lettre ?** Un bit = **2 possibilités** seulement (comme une question oui/non). Coder une lettre = la **distinguer parmi 100+ caractères** (alphabet + chiffres + ponctuation) → il faut ~7 bits. Chaque bit **double** les combinaisons : 2ⁿ (7 bits = 128 = tout l'ASCII).
-
-**Le « gaspillage » est réel** : l'ASCII d'origine tient sur **7 bits** ; le 8ᵉ et le calage sur l'octet = **confort matériel** (la mémoire s'adresse par octets, tout est multiple de 8).
-
-**L'alternative = la compression** : donner des codes **courts aux caractères fréquents**, longs aux rares = **codage de Huffman** (cœur de ZIP/gzip). ASCII = simple mais fixe ; compression = efficace mais complexe.
-
-⚠️ **UTF-8** : seuls les caractères simples (a–z, 0–9) = 1 octet. Accentués (`é` = 2 octets), emojis (😀 = 4 octets) = plus.
-Rappel stockage : 1 secteur = 512 octets = 512 lettres ASCII ; un bench `dd` de 100 Mio ≈ 100 millions de lettres.
-
----
-
-## 79. NFS + Kerberos (`sec=krb5p`) de bout en bout : AlmaLinux (KDC+serveur) ↔ Ubuntu (client)
-
-Déploiement complet NFSv4 chiffré par Kerberos. Corrige `sec=sys` (confiance aveugle à l'UID, cf. §76) par un **ticket cryptographique** obligatoire. Testé bout en bout.
-
-### Architecture du lab
-
-| Rôle | OS | FQDN | IP | Interface / Zone |
-|---|---|---|---|---|
-| **KDC + serveur NFS** | AlmaLinux/RHEL | `rhel.lab.local` | `<IP_SERVEUR>` | `enp0s8` (zone `internal`) |
-| **Client NFS** | Ubuntu | `ubuntu.lab.local` | `<IP_CLIENT>` | réseau interne |
-| **Realm Kerberos** | — | `LAB.LOCAL` (toujours MAJUSCULES) | — | — |
-
-### Phase 1 — Étapes communes sur LES DEUX machines
-
-Kerberos exige une **résolution de noms directe ET inverse** parfaite et une **horloge synchronisée** (tolérance max 5 min).
-
-**1.1 Synchroniser l'horloge (NTP)**
-```
-sudo timedatectl set-ntp true
-timedatectl
-```
-`set-ntp true` : active la synchro automatique (chrony / systemd-timesyncd).
-
-**1.2 Résolution de noms dans `/etc/hosts` (sans écraser l'existant)**
-```
-sudo tee -a /etc/hosts << 'EOF'
-<IP_SERVEUR>   rhel.lab.local rhel
-<IP_CLIENT>    ubuntu.lab.local ubuntu
-EOF
-```
-`tee -a` = ajoute à la fin ; `<< 'EOF'` = here-document (injecte le bloc tel quel).
-🔀 **KDC 3ᵉ machine séparée** : ajoute aussi sa ligne (ex. `kdc.lab.local`) dans `/etc/hosts` sur **toutes** les machines.
-
-**1.3 Créer l'utilisateur Unix de test `aya`** (sans slash final sur le shell)
-```
-sudo useradd -m -s /bin/bash aya
-```
-`-m` crée `/home/aya` ; `-s /bin/bash` (pas `/bin/bash/` → `Not a directory`).
-
-### Phase 2 — Serveur `rhel.lab.local` (AlmaLinux/RHEL)
-
-**2.1 Nom d'hôte complet (FQDN)**
-```
-sudo hostnamectl set-hostname rhel.lab.local
-hostname -f
-```
-`hostname -f` doit renvoyer `rhel.lab.local` (Kerberos vérifie le FQDN).
-
-**2.2 Installer KDC + NFS (famille Red Hat)**
-```
-sudo dnf install -y krb5-server krb5-workstation nfs-utils
-```
-`krb5-server` = démons KDC (`krb5kdc`) + admin (`kadmind`) ; `krb5-workstation` = outils (`kinit`, `klist`, `kdestroy`, `kadmin`) ; `nfs-utils` = serveur/client NFS + démons GSS (`gssproxy`, `rpc.gssd`).
-🔀 **KDC 3ᵉ machine** : sur le serveur NFS, installer seulement `krb5-workstation nfs-utils` ; `krb5-server` uniquement sur le KDC dédié.
-
-**2.3 `/etc/krb5.conf` (conserver commentaires `#` et crypto-policies)**
-Sauvegarder puis **éditer** (`sudo vi`) — laisser `includedir /etc/krb5.conf.d/` intact, adapter les 3 blocs :
-```
-sudo cp /etc/krb5.conf /etc/krb5.conf.bak
-```
-```
-[libdefaults]
-    default_realm = LAB.LOCAL
-    dns_lookup_realm = false
-    dns_lookup_kdc = false
-
-[realms]
-    LAB.LOCAL = {
-        kdc = rhel.lab.local
-        admin_server = rhel.lab.local
-    }
-
-[domain_realm]
-    .lab.local = LAB.LOCAL
-    lab.local = LAB.LOCAL
-```
-🔀 **KDC 3ᵉ machine** : mettre le FQDN du KDC dans `kdc =` et `admin_server =`.
-
-**2.4 Configurer le KDC (`/var/kerberos/krb5kdc/`) et créer la base**
-Remplacer `EXAMPLE.COM` par `LAB.LOCAL` **sans effacer** les paramètres crypto système :
-```
-sudo sed -i 's@EXAMPLE\.COM@LAB.LOCAL@g' /var/kerberos/krb5kdc/kdc.conf /var/kerberos/krb5kdc/kadm5.acl
-sudo kdb5_util create -s -r LAB.LOCAL
-```
-`sed -i 's@…@…@g'` = remplace en place (séparateur `@`) ; `kdb5_util create -s -r` = crée la base du realm (`-r`) + le stash file (`-s`, mot de passe maître chiffré → démarrage auto au boot).
-🔀 **KDC 3ᵉ machine** : cette étape s'exécute **uniquement** sur le KDC.
-
-**2.5 Créer les principals et extraire la clé du service NFS** (KDC local → `kadmin.local`)
-```
-sudo kadmin.local -q "addprinc admin/admin@LAB.LOCAL"
-sudo kadmin.local -q "addprinc -randkey nfs/rhel.lab.local"
-sudo kadmin.local -q "ktadd -k /etc/krb5.keytab nfs/rhel.lab.local"
-sudo chmod 600 /etc/krb5.keytab
-```
-`admin/admin` = compte admin Kerberos (choisir un `<MOT_DE_PASSE>`) ; `-randkey` = clé aléatoire (service, pas de mot de passe humain) ; `ktadd` = exporte la clé dans `/etc/krb5.keytab` ; `chmod 600` = lecture root seule.
-🔀 **KDC 3ᵉ machine** : sur le serveur NFS, pas de `kadmin.local` → utiliser `kadmin` distant :
-```
-sudo kadmin -p admin/admin -q "addprinc -randkey nfs/rhel.lab.local"
-sudo kadmin -p admin/admin -q "ktadd -k /etc/krb5.keytab nfs/rhel.lab.local"
-sudo chmod 600 /etc/krb5.keytab
-```
-
-**2.6 Démarrer le KDC + ouvrir le pare-feu (zone `internal`)**
-Vérifier la zone active : `sudo firewall-cmd --get-active-zones`.
-```
-sudo systemctl enable --now krb5kdc kadmin
-sudo firewall-cmd --zone=internal --permanent --add-service=kerberos --add-service=kadmin --add-service=kpasswd --add-service=nfs
-sudo firewall-cmd --reload
-```
-`--zone=internal` indispensable si l'interface interne n'est pas en zone `public`.
-🔀 **KDC 3ᵉ machine** : ouvrir `kerberos`/`kadmin`/`kpasswd` sur le KDC ; seulement `nfs` sur le serveur NFS.
-
-**2.7 Exports NFSv4 chiffrés (`sec=krb5p`) avec `fsid` distincts**
-```
-sudo mkdir -p /srv/nfs/partage /srv/nfs/projets
-sudo chmod 777 /srv/nfs/partage
-sudo cp /etc/exports /etc/exports.bak
-
-sudo tee /etc/exports << 'EOF'
-# Exports NFSv4 sécurisés avec Kerberos (authentification + intégrité + chiffrement krb5p)
-/srv/nfs         <RESEAU>/24(rw,sync,fsid=0,crossmnt,no_subtree_check,sec=krb5p)
-/srv/nfs/partage <RESEAU>/24(rw,sync,fsid=1,no_subtree_check,no_root_squash,sec=krb5p)
-/srv/nfs/projets <RESEAU>/24(ro,sync,fsid=2,no_subtree_check,all_squash,sec=krb5p)
-EOF
-
-sudo exportfs -rav
-sudo systemctl enable --now nfs-server
-```
-`fsid=0` = racine virtuelle NFSv4 ; `fsid=1/2` = identités isolant `rw` (partage) et `ro` (projets) sur un même disque ; `sec=krb5p` = Kerberos + chiffrement (`p` = privacy) ; `exportfs -rav` = recharge tous les exports en verbeux.
-
-### Phase 3 — Client `ubuntu.lab.local` (Ubuntu)
-
-**3.1 FQDN**
-```
-sudo hostnamectl set-hostname ubuntu.lab.local
-hostname -f
-```
-
-**3.2 Installer client Kerberos + NFS (famille Debian/Ubuntu)**
-```
-sudo apt update
-sudo DEBIAN_FRONTEND=noninteractive apt install -y krb5-user nfs-common
-```
-`krb5-user` ≈ `krb5-workstation` ; `nfs-common` ≈ partie cliente de `nfs-utils` (`mount.nfs4`, `rpc.gssd`) ; `DEBIAN_FRONTEND=noninteractive` évite les fenêtres interactives.
-
-**3.3 `/etc/krb5.conf` sur Ubuntu**
-```
-sudo cp /etc/krb5.conf /etc/krb5.conf.bak
-sudo tee /etc/krb5.conf << 'EOF'
-[libdefaults]
-    default_realm = LAB.LOCAL
-    dns_lookup_realm = false
-    dns_lookup_kdc = false
-    ticket_lifetime = 24h
-    renew_lifetime = 7d
-    forwardable = true
-
-[realms]
-    LAB.LOCAL = {
-        kdc = rhel.lab.local
-        admin_server = rhel.lab.local
-    }
-
-[domain_realm]
-    .lab.local = LAB.LOCAL
-    lab.local = LAB.LOCAL
-EOF
-```
-
-**3.4 Clés machine du client (`host/` ET `nfs/`)** — via `kadmin` distant (mot de passe de `admin/admin`)
-```
-sudo kadmin -p admin/admin -q "addprinc -randkey host/ubuntu.lab.local"
-sudo kadmin -p admin/admin -q "addprinc -randkey nfs/ubuntu.lab.local"
-sudo kadmin -p admin/admin -q "ktadd -k /etc/krb5.keytab host/ubuntu.lab.local nfs/ubuntu.lab.local"
-sudo chmod 600 /etc/krb5.keytab
-```
-`host/` + `nfs/` permettent à `rpc.gssd` de négocier le montage Kerberos au boot sans mot de passe humain (le `nfs/` est le fallback si un montage échoue en `access denied`).
-
-**3.5 Monter en `sec=krb5p` + rendre permanent (`/etc/fstab`)**
-```
-sudo systemctl restart nfs-client.target
-sudo mkdir -p /mnt/nfs-partage /mnt/nfs-projets
-
-sudo mount -t nfs4 -o sec=krb5p rhel.lab.local:/partage /mnt/nfs-partage
-sudo mount -t nfs4 -o sec=krb5p rhel.lab.local:/projets /mnt/nfs-projets
-mount | grep nfs4
-```
-```
-sudo tee -a /etc/fstab << 'EOF'
-rhel.lab.local:/partage /mnt/nfs-partage nfs4 sec=krb5p,_netdev,nofail 0 0
-rhel.lab.local:/projets /mnt/nfs-projets nfs4 sec=krb5p,_netdev,nofail 0 0
-EOF
-sudo systemctl daemon-reload
-```
-`_netdev` = attendre le réseau avant de monter ; `nofail` = ne bloque pas le boot si le serveur est éteint.
-
-### Phase 4 — Validation de bout en bout (utilisateur `aya`)
-
-1) Sur le KDC, créer le compte Kerberos d'`aya` :
-```
-sudo kadmin.local -q "addprinc aya"
-```
-(ou `sudo kadmin -p admin/admin -q "addprinc aya"` si KDC 3ᵉ machine)
-
-2) Sur le client, prouver le blocage sans ticket puis l'accès après `kinit` :
-```
-sudo su - aya
-klist                        # aucun ticket
-ls /mnt/nfs-partage          # -> Permission refusée (bloqué par Kerberos)
-
-kinit aya                    # mot de passe Kerberos d'aya
-klist                        # -> krbtgt/LAB.LOCAL@LAB.LOCAL
-ls -la /mnt/nfs-partage      # -> accès accordé et chiffré
-```
-> C'est la preuve : en `sec=krb5p`, **sans ticket valide = aucun accès** (impossible de forger un UID comme en `sec=sys`), et tout le trafic est **chiffré**.
 
 ---
 
@@ -5899,12 +4743,6 @@ Documentations officielles, plus le guide de Stéphane Robert (signalé à part)
 - asdf-vm — https://blog.stephane-robert.info/docs/outils/systeme/asdf-vm/
 - jq : traiter du JSON en ligne de commande — https://blog.stephane-robert.info/docs/admin-serveurs/linux/references/jq/
 - crane — https://blog.stephane-robert.info/docs/conteneurs/outils/crane/
-
-### Install non interactive (autoinstall / preseed / Kickstart / cloud-init)
-- Ubuntu autoinstall — référence — https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html
-- Debian preseed — guide officiel — https://www.debian.org/releases/stable/amd64/apb.en.html
-- Kickstart (RHEL) — documentation Red Hat — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/automatically_installing_rhel/index
-- cloud-init — documentation — https://cloudinit.readthedocs.io/
 
 ### Durcissement HAProxy & monitoring
 - HAProxy — stick tables / rate limiting — https://www.haproxy.com/documentation/haproxy-configuration-tutorials/stick-tables/
@@ -5926,47 +4764,6 @@ Documentations officielles, plus le guide de Stéphane Robert (signalé à part)
 - Kubernetes — Ingress — https://kubernetes.io/docs/concepts/services-networking/ingress/
 - HAProxy Kubernetes Ingress Controller — https://www.haproxy.com/documentation/kubernetes-ingress/
 - nginx — reverse proxy / upstream — https://nginx.org/en/docs/http/ngx_http_upstream_module.html
-
-### Vagrant
-- Vagrant — documentation officielle — https://developer.hashicorp.com/vagrant/docs
-- Vagrant — introduction / premiers pas — https://developer.hashicorp.com/vagrant/tutorials/getting-started
-- Vagrant Cloud (catalogue de boxes) — https://portal.cloud.hashicorp.com/vagrant/discover
-
-### Clé USB bootable
-- Rufus (graveur d'ISO, Windows) — https://rufus.ie/
-- Debian — préparer une clé USB d'installation — https://www.debian.org/releases/stable/amd64/ch04s03.en.html
-
-### RHEL & rebuilds (AlmaLinux, Rocky)
-- AlmaLinux — site officiel — https://almalinux.org/
-- Rocky Linux — site officiel — https://rockylinux.org/
-- Red Hat — à propos de RHEL — https://www.redhat.com/en/technologies/linux-platforms/enterprise-linux
-
-### Systèmes de fichiers
-- Choisir un système de fichiers (Stéphane Robert) — https://www.stephane-robert.info/docs/admin-serveurs/linux/stockage/choisir-systeme-fichiers/
-- Docker — storage drivers (overlay2) — https://docs.docker.com/engine/storage/drivers/overlayfs-driver/
-- OverlayFS — doc noyau Linux — https://docs.kernel.org/filesystems/overlayfs.html
-- Btrfs — documentation — https://btrfs.readthedocs.io/
-- OpenZFS — https://openzfs.github.io/openzfs-docs/
-
-### Partitionnement & LVM
-- LVM — documentation Red Hat (gestion du stockage) — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_and_managing_logical_volumes/index
-- Debian — partitionnement de l'installateur — https://www.debian.org/releases/stable/amd64/apcs04.en.html
-- Ubuntu — autoinstall (installation automatisée) — https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html
-- cloud-init — documentation officielle — https://cloudinit.readthedocs.io/
-
-### Pare-feu (ufw / firewalld)
-- ufw (manuel Ubuntu) — https://manpages.ubuntu.com/manpages/noble/en/man8/ufw.8.html
-- UFW — doc communautaire Ubuntu — https://help.ubuntu.com/community/UFW
-- firewalld (équivalent Red Hat) — https://firewalld.org/documentation/
-
-### systemd, utilisateurs & permissions
-- systemctl (manuel) — https://www.freedesktop.org/software/systemd/man/latest/systemctl.html
-- journalctl (manuel) — https://www.freedesktop.org/software/systemd/man/latest/journalctl.html
-- systemd.service (unités de service) — https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html
-- useradd (manuel) — https://man7.org/linux/man-pages/man8/useradd.8.html
-- usermod (manuel) — https://man7.org/linux/man-pages/man8/usermod.8.html
-- Docker : le groupe docker = accès root (post-install) — https://docs.docker.com/engine/install/linux-postinstall/
-- Activer systemd dans WSL — https://learn.microsoft.com/windows/wsl/systemd
 
 ### Chaîne de confiance : vérification ISO (GPG) & signature d'images
 - Vérifier les CD/ISO Debian (sommes + GPG) — https://www.debian.org/CD/verify
@@ -6171,39 +4968,6 @@ Documentations officielles, plus le guide de Stéphane Robert (signalé à part)
 - iproute2 par exemple (`ip link`, `ip route`, `ip addr`) — https://baturin.org/docs/iproute2/
 - nftables wiki (pare-feu Linux, remplace iptables) — https://wiki.nftables.org/wiki-nftables/index.php/Main_Page
 - Stéphane Robert — réseau Docker (bridge, overlay, macvlan, ipvlan, host, none) — https://blog.stephane-robert.info/docs/conteneurs/moteurs-conteneurs/docker/network/
-
-### NFS (exports, idmapd, Swarm/K8s)
-- Guide suivi — NFS (Stéphane Robert, non officiel) — https://www.stephane-robert.info/docs/services/stockage/nfs/
-- `exports(5)` (options `rw`/`ro`, `root_squash`, `subtree_check`, `fsid`, `crossmnt`) — https://man7.org/linux/man-pages/man5/exports.5.html
-- `exportfs(8)` (`-r`, `-a`, `-v`) — https://man7.org/linux/man-pages/man8/exportfs.8.html
-- `nfs(5)` (options de montage client, `nfsvers`) — https://man7.org/linux/man-pages/man5/nfs.5.html
-- `idmapd.conf(5)` (`Domain`, `Nobody-User/Group`) — https://man7.org/linux/man-pages/man5/idmapd.conf.5.html
-- `nfsidmap(8)` (lire le domaine NFSv4 effectif) — https://man7.org/linux/man-pages/man8/nfsidmap.8.html
-- Red Hat — déployer NFS — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_and_managing_networking/deploying-an-nfs-server_configuring-and-managing-networking
-- `docker volume create` (options NFS) — https://docs.docker.com/reference/cli/docker/volume/create/
-- Kubernetes — volume NFS — https://kubernetes.io/docs/concepts/storage/volumes/#nfs
-- Kubernetes CSI NFS driver — https://github.com/kubernetes-csi/csi-driver-nfs
-- Azure Files — https://learn.microsoft.com/azure/storage/files/storage-files-introduction
-
-### Kerberos (KDC, principals, keytab, NFS sec=krb5p)
-- MIT Kerberos — Installing the KDC (krb5.conf, kdc.conf, `kdb5_util create -s`, `kadmin.local`, `ktadd`) — https://web.mit.edu/kerberos/krb5-latest/doc/admin/install_kdc.html
-- MIT Kerberos — krb5.conf — https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/krb5_conf.html
-- MIT Kerberos — kdc.conf — https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/kdc_conf.html
-- MIT Kerberos — kadm5.acl (syntaxe ACL) — https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/kadm5_acl.html
-- Ubuntu Server — Install a Kerberos server — https://ubuntu.com/server/docs/how-to/kerberos/install-a-kerberos-server/
-- Ubuntu Server — NFS + Kerberos (client, `host/`/`nfs/`, `sec=krb5p`, `rpc-gssd`) — https://ubuntu.com/server/docs/how-to/networking/install-nfs/
-- Red Hat RHEL 10 — Deploying an NFS server — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/configuring_and_using_network_file_services/deploying-an-nfs-server
-- Red Hat RHEL 10 — Securing the NFS service — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/securing_networks/securing-the-nfs-service
-- `nfs.conf(5)` / tuning — options de montage (`rsize`, `wsize`, `nconnect`) — https://man7.org/linux/man-pages/man5/nfs.5.html
-- `dd(1)` — https://man7.org/linux/man-pages/man1/dd.1.html
-- `null(4)` / `zero` (fichiers spéciaux `/dev/null`, `/dev/zero`) — https://man7.org/linux/man-pages/man4/null.4.html
-- `sysctl` réseau noyau (`net.core.rmem_max`, `wmem_max`) — https://docs.kernel.org/admin-guide/sysctl/net.html
-
-### Encodage & représentation des données
-- ASCII (norme, table 7 bits) — https://www.rfc-editor.org/rfc/rfc20
-- UTF-8 (RFC 3629) — https://www.rfc-editor.org/rfc/rfc3629
-- Unicode (consortium) — https://home.unicode.org/
-- Codage de Huffman / compression (gzip, RFC 1951 DEFLATE) — https://www.rfc-editor.org/rfc/rfc1951
 
 ### Volumes partagés
 - Volumes Docker (options NFS/CIFS) — https://docs.docker.com/engine/storage/volumes/

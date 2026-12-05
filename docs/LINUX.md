@@ -1,0 +1,1363 @@
+# Linux — labs & administration système
+
+Tout ce que je **pratique côté OS / administration Linux** : systemd, utilisateurs & permissions,
+pare-feu, stockage (partitionnement, LVM, systèmes de fichiers), NFS, Kerberos, SSH, boot, VM.
+Les sujets **Docker/conteneurs, CI/CD, cloud et transversaux** restent dans [`DevSecOps.md`](DevSecOps.md).
+
+> **Numérotation** : chaque fichier a sa propre numérotation de sections. Un renvoi vers l'autre fichier
+> est préfixé (ex. `DevSecOps.md §57`). Un renvoi sans préfixe pointe une section de **ce** fichier.
+
+> **Format d'une entrée :** date → ce que j'ai fait → **pourquoi** → les **commandes** avec chaque
+> **option** expliquée → pièges rencontrés → sources dans la section Ressources.
+
+---
+
+## Sommaire
+
+1. Clés SSH : emplacement, permissions, config, EC2
+2. La chaîne de démarrage Linux (7 étapes) + noyau installé ≠ actif
+3. systemd : piloter les services (cœur RHCSA/LFCS)
+4. Utilisateurs, groupes et permissions
+5. Pare-feu : ufw (Debian/Ubuntu)
+6. Accéder en SSH à une VM VirtualBox (NAT) + piège WSL
+7. Niveaux CPU x86-64 (v1→v4) & kernel panic en VM
+8. Partitionnement, systèmes de fichiers & LVM
+9. RHEL et ses rebuilds (AlmaLinux, Rocky) : compatibilité
+10. Installer un OS : VM (ISO) vs clé USB bootable (bare-metal)
+11. Vagrant : des VM reproductibles en code
+12. Les 3 couches de l'automatisation (carte mentale)
+13. autoinstall / preseed / Kickstart / cloud-init (install non interactive)
+14. Liens : physique (hard) vs symbolique
+15. Gestion de fichiers : apt vs /opt, et le mythe /tmp
+16. Systèmes de fichiers : classiques, union (Docker), CoW, spécialisés
+17. NFS : partage réseau, exports, le piège `no_subtree_check`, Swarm/K8s
+18. `dd` : copie d'octets bas niveau (bench, images disque)
+19. Bits, octets & caractères : encodage et compression
+20. NFS + Kerberos (`sec=krb5p`) de bout en bout : AlmaLinux (KDC+serveur) ↔ Ubuntu (client)
+
+---
+
+## 1. Clés SSH : emplacement, permissions, config, EC2
+
+**Date :** 2026-10-23
+
+### 1.1 Le piège de l'emplacement
+
+`ssh-keygen` sauve la clé **là où tu réponds au prompt**. Si tu tapes un nom seul
+(`id_ed25519_gitlab`) au lieu d'un chemin complet, la clé atterrit dans le **dossier
+courant**, pas dans `~/.ssh/`.
+
+```bash
+# ✅ chemin complet → va dans ~/.ssh/
+ssh-keygen -t ed25519 -C "mail@ex.com" -f ~/.ssh/id_ed25519_github
+```
+
+### 1.2 Permissions (et pourquoi)
+
+| Cible | Droits | Pourquoi |
+|---|---|---|
+| Dossier `~/.ssh/` | `700` (`rwx------`) | Un dossier a besoin de `x` pour qu'on « entre » dedans ; personne d'autre |
+| Clé **privée** | `600` (`rw-------`) | Secret absolu ; SSH **refuse** une clé privée trop ouverte |
+| Clé **publique** | `644` (`rw-r--r--`) | Faite pour être partagée, aucun risque |
+
+Lecture : chaque chiffre = `r(4)+w(2)+x(1)`, pour **propriétaire · groupe · autres**.
+
+### 1.3 Config multi-hôtes (`~/.ssh/config`)
+
+```
+Host gitlab.com
+    User git
+    IdentityFile ~/.ssh/id_ed25519_gitlab
+    IdentitiesOnly yes
+
+Host github.com
+    User git
+    IdentityFile ~/.ssh/id_ed25519_github
+    IdentitiesOnly yes
+```
+
+`IdentitiesOnly yes` force SSH à n'essayer **que** la clé indiquée pour cet hôte (évite
+le « Too many authentication failures » quand tu as plusieurs clés). ⚠️ Ne jamais éditer
+ce fichier avec `sudo` : il appartiendrait à root et SSH l'ignorerait.
+
+### 1.4 Se connecter à une VM EC2 (AWS)
+
+| Point | Détail |
+|---|---|
+| Clé | AWS fournit un `.pem` (clé privée) ; `chmod 400` obligatoire |
+| Utilisateur | `ubuntu` (Ubuntu), `ec2-user` (Amazon Linux), `admin`/`debian` (Debian) |
+| IP publique | Visible dans la console EC2 (**Public IPv4**) ; **change à chaque stop/start** |
+| IP fixe | Attacher une **Elastic IP** (gratuite tant qu'attachée à une instance active) |
+| Échec `Permission denied (publickey)` | Clé non fournie (`-i`), mauvaise clé, ou mauvais utilisateur |
+| Échec `timed out` | Security Group : port 22 fermé, ou instance stoppée |
+
+```bash
+ssh -i ~/.ssh/ma-cle.pem ubuntu@13.37.224.250
+```
+
+### 1.5 Copier une clé de Windows vers WSL
+
+```bash
+cp /mnt/c/Users/lahig/.ssh/<cle> ~/.ssh/ && chmod 600 ~/.ssh/<cle>
+```
+Voir [[docs-two-journals]] et la section 19 : WSL et Git Bash ont des `~/.ssh/` séparés.
+`gh` n'est pas installé dans WSL (il l'est côté Windows) → on peut appeler `gh.exe`
+depuis WSL, ou installer `gh` via le dépôt officiel.
+
+---
+
+## 2. La chaîne de démarrage Linux (7 étapes) + noyau installé ≠ actif
+
+**Date :** 2026-11-08
+
+### 2.1 Les 7 étapes
+
+1. **Firmware (BIOS / UEFI)** : initialise le matériel, puis lance le chargeur. Avec **Secure Boot**
+   (UEFI), il **vérifie la signature** du chargeur/noyau avant de l'exécuter (chaîne de confiance au
+   boot — l'esprit de cosign, appliqué au démarrage).
+2. **Chargeur (GRUB2 / systemd-boot)** : menu + choix du noyau ; charge en RAM **vmlinuz** (noyau
+   compressé) **+ initramfs**.
+3. **Décompression + init du noyau** : vmlinuz se décompresse, détecte le matériel, prend le CPU. Ne
+   monte **pas encore** le vrai `/`.
+4. **initramfs** : mini-FS en RAM avec les **pilotes** (RAID, LVM, chiffrement) pour **atteindre et
+   préparer** la vraie racine. Sans lui, le noyau ne saurait pas lire un disque LVM/chiffré.
+5. **switch-root** : la vraie `/` accessible → le noyau quitte l'initramfs et **bascule** sur le FS
+   réel (cousin de `pivot_root`, sec. 43).
+6. **PID 1 = systemd** : premier process sur la vraie racine ; il gère tout le reste.
+7. **Services + cible par défaut** : systemd lit ses unités (`.service`/`.target`/`.socket`) et
+   démarre selon les dépendances. Cible par défaut : `multi-user.target` (serveur) vs
+   `graphical.target` (bureau).
+
+### 2.2 Noyau installé ≠ noyau qui tourne (cas vécu EC2)
+
+Trois sources, trois réponses possibles :
+```bash
+ls /boot/vmlinuz*                          # noyaux INSTALLÉS sur le disque
+readlink /boot/vmlinuz                      # le LIEN symbolique (souvent le + récent)
+uname -r                                    # le noyau qui TOURNE réellement
+grep -o 'BOOT_IMAGE=[^ ]*' /proc/cmdline    # le noyau que GRUB a BOOTÉ (autorité)
+```
+Cas vécu : lien → `1016`, `uname -r` → `1014` → noyau installé mais **pas actif**.
+
+**Piège :** `/boot/vmlinuz` (le lien) **ne décide pas** du boot — **l'autorité, c'est la config
+GRUB** (`/boot/grub/grub.cfg`). Même après reboot, GRUB peut rester par défaut sur l'ancien. Fix :
+```bash
+sudo update-grub   # régénère grub.cfg, met le + récent par défaut
+sudo reboot
+uname -r            # doit maintenant montrer le nouveau
+```
+
+### 2.3 L'insight conformité
+
+> Une **maj de sécurité du noyau n'a aucun effet tant que la machine n'a pas redémarré**.
+
+Les outils de conformité distinguent **« corrigé »** (paquet installé) de **« redémarré »** (noyau
+actif). Réflexe : après une maj noyau, **reboot + vérifier `uname -r`**.
+
+---
+
+## 3. systemd : piloter les services (cœur RHCSA/LFCS)
+
+**systemd = le PID 1 d'une vraie machine** : le premier programme lancé après le noyau, qui
+démarre, surveille et ordonne tous les services. Même rôle que le PID 1 d'un conteneur, mais en
+beaucoup plus complet (dépendances, surveillance, logs centralisés).
+
+### 3.1 Vocabulaire
+
+- **unit** : objet piloté par systemd. Type le plus courant = **`.service`** (un programme à faire tourner).
+- Exemples : `ssh.service`, `nginx.service`, `docker.service`.
+
+### 3.2 Les commandes `systemctl`
+
+```bash
+systemctl status ssh          # état du service
+sudo systemctl start ssh      # démarrer maintenant
+sudo systemctl stop ssh       # arrêter
+sudo systemctl restart ssh    # redémarrer
+sudo systemctl enable ssh     # démarrer AU BOOT
+sudo systemctl disable ssh    # ne plus démarrer au boot
+sudo systemctl enable --now nginx   # enable + start en une fois
+```
+
+**Distinction testée en certif :** `start` = **maintenant** (perdu au reboot) ≠ `enable` = **à chaque démarrage**. Un service peut être *enabled mais pas started*, ou l'inverse.
+
+États lus dans `status` : `active (running)` ✅ · `inactive (dead)` · `failed` ❌ · `enabled`/`disabled`.
+
+### 3.3 Logs : `journalctl`
+
+```bash
+journalctl -u ssh        # logs d'un service
+journalctl -u ssh -f     # suivre en direct (≈ docker logs -f)
+journalctl -b            # logs depuis le dernier démarrage
+journalctl -p err        # erreurs seulement
+```
+
+### 3.4 Diagnostic rapide
+
+```bash
+systemctl list-units --type=service --state=running   # ce qui tourne
+systemctl --failed                                    # services plantés
+journalctl -b -p err                                  # erreurs au boot
+```
+
+### 3.5 Targets (ex-runlevels) : mode de démarrage
+
+Un **target** = un **mode de démarrage** (regroupement d'units à atteindre). Remplace les anciens
+*runlevels*. Les deux principaux :
+
+| Target | Démarre… |
+|---|---|
+| `graphical.target` | **avec le bureau** (GUI) |
+| `multi-user.target` | **en mode texte**, sans interface (= un vrai serveur) ⭐ |
+
+```bash
+systemctl get-default                       # target par défaut au boot
+sudo systemctl set-default multi-user.target  # passer en mode texte (puis reboot)
+sudo systemctl set-default graphical.target   # revenir au bureau
+systemctl list-units --type=target          # targets actifs
+sudo systemctl isolate multi-user.target    # basculer MAINTENANT sans reboot
+```
+
+**Cas vécu :** l'install unattended de VirtualBox installe GNOME par défaut. Pour obtenir un serveur
+sans interface, **pas besoin de réinstaller** : `set-default multi-user.target` + reboot. Le bureau
+reste installé mais ne se lance plus (réversible). Un serveur DevOps est **toujours** en
+`multi-user.target`.
+
+---
+
+## 4. Utilisateurs, groupes et permissions
+
+### 4.1 Lire son identité : `id`
+
+```
+uid=1000(user) gid=1000(user) groups=...,27(sudo),4(adm),989(docker),...
+```
+
+- **uid** : identifiant utilisateur. Convention : **< 1000 = comptes système**, **≥ 1000 = humains** (1000 = 1er humain créé).
+- **gid** : groupe principal.
+- **groups** : groupes secondaires = **les permissions**.
+
+### 4.2 Groupes qui donnent des pouvoirs
+
+| Groupe | Autorise |
+|---|---|
+| `sudo` | exécuter des commandes en root via `sudo` |
+| `adm` | lire les logs (`/var/log`) sans être root |
+| `docker` | piloter Docker sans sudo — **⚠️ équivalent root** |
+| `kvm` / `libvirt` | lancer des VM |
+
+> **⚠️ Insight sécurité :** appartenir au groupe **`docker`** équivaut à un **accès root**. Exemple : `docker run -v /:/host -it alpine chroot /host` monte tout le disque hôte → root de la machine, **sans sudo**. À n'accorder qu'en connaissance de cause. Même logique que les capabilities vues côté conteneurs.
+
+### 4.3 Gérer les utilisateurs
+
+```bash
+sudo useradd -m alice          # créer (-m = créer son /home)
+sudo passwd alice              # définir son mot de passe
+sudo usermod -aG sudo alice    # AJOUTER au groupe sudo
+groups alice                   # voir ses groupes
+```
+
+**Piège testé en certif :** `usermod -aG` = **a**ppend (ajoute sans écraser). `usermod -G` **sans `-a`** **écrase** tous les groupes existants. Toujours **`-aG`**.
+
+### 4.4 root verrouillé (bonne pratique Debian/Ubuntu)
+
+Plutôt qu'un root avec mot de passe (1ʳᵉ cible des attaques SSH par force brute), on **verrouille root** et on passe par `sudo` (traçable). Vérifier / verrouiller :
+
+```bash
+sudo passwd -S root    # root L = Locked (bien) · root P = Password (actif)
+sudo passwd -l root    # -l = lock
+```
+
+### 4.5 Inspecter un processus (3 vues complémentaires)
+
+```bash
+pgrep -l sshd          # chercher un processus par nom (vide = aucun ; echo $? → 1)
+ps aux | grep sshd     # vue détaillée (user, CPU, mémoire)
+systemctl status ssh   # l'état du SERVICE (vue systemd)
+```
+
+systemctl = le **service** ; pgrep/ps = le **processus** réel. Philosophie Unix : **pas de sortie = rien trouvé / succès silencieux** (confirmer avec `$?`).
+
+> Note : **WSL ne lance pas systemd** par défaut → les services (ssh, cron) n'y tournent pas automatiquement. La pratique systemd se fait sur une **vraie VM** (Debian/Ubuntu).
+
+---
+
+## 5. Pare-feu : ufw (Debian/Ubuntu)
+
+Un **pare-feu** filtre le trafic réseau entrant : « **tout bloqué par défaut, on ouvre au cas par cas** »
+(*default deny* / *least privilege*). Même rôle que les **Security Groups AWS**, mais à l'intérieur de
+la machine.
+
+**`ufw`** (*Uncomplicated Firewall*) = surcouche simple au-dessus de `iptables`/`nftables`. Famille
+**Debian/Ubuntu**. Équivalent Red Hat/Rocky/Alma = **`firewalld`** (`firewall-cmd`).
+
+### 5.1 Activer
+
+```bash
+sudo ufw allow OpenSSH    # ouvre le port 22 (profil prédéfini = 22/tcp)
+sudo ufw enable           # active le pare-feu (maintenant + à chaque boot)
+```
+
+### 5.2 ⚠️ L'ORDRE EST VITAL
+
+**Toujours `allow OpenSSH` AVANT `enable`.** Sur une machine **distante** (EC2, serveur loué), on est
+connecté **par SSH** : activer le pare-feu avant d'autoriser SSH **coupe sa propre connexion** →
+**verrouillage hors du serveur, sans retour**. L'erreur qui enferme le plus d'admins dehors.
+
+### 5.3 Usage courant
+
+```bash
+sudo ufw status verbose        # voir les règles actives
+sudo ufw allow 80/tcp          # HTTP
+sudo ufw allow 443/tcp         # HTTPS
+sudo ufw delete allow 80/tcp   # retirer une règle
+```
+
+Moins de ports ouverts = moins de **surface d'attaque**. Même philosophie *default deny* que root
+verrouillé, `main`/`universe`, et la vérif de signature cosign : **n'accorder que le strict nécessaire**.
+
+### 5.4 Lire `ufw status verbose` (pratique)
+
+```
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22/tcp (OpenSSH)           ALLOW IN    Anywhere
+22/tcp (OpenSSH (v6))      ALLOW IN    Anywhere (v6)
+```
+
+| Ligne | Sens |
+|---|---|
+| `Status: active` | pare-feu en marche |
+| `Logging: on (low)` | connexions **bloquées journalisées** (qui tente d'entrer) |
+| `Default: deny (incoming)` | 🔑 **tout bloqué en entrée** par défaut ; seules les règles listées ouvrent |
+| `allow (outgoing)` | la machine sort librement (apt, web) |
+| `New profiles: skip` | un paquet installé **n'ouvre pas** de port tout seul |
+| `22/tcp (OpenSSH)` ×2 | seule exception : SSH, en **IPv4 et IPv6** |
+
+`ufw enable` active **et** persiste au boot en une fois (pas le piège start/enable de systemd).
+`Rules updated` + `Rules updated (v6)` = règle posée pour IPv4 puis IPv6.
+
+### 5.5 Install par défaut : Debian vs Ubuntu
+
+**Aucun** des deux n'a de pare-feu **actif** par défaut → SSH marche sans toucher ufw. ufw est une
+**étape de durcissement** à appliquer **aux deux**. Seule différence : **Ubuntu livre `ufw` préinstallé**
+(inactif) ; sur **Debian minimal** il faut d'abord `sudo apt install ufw`. Côté Red Hat (Rocky/RHEL),
+l'équivalent `firewalld` est souvent **actif par défaut**.
+
+---
+
+## 6. Accéder en SSH à une VM VirtualBox (NAT) + piège WSL
+
+### 6.1 Le problème : NAT = VM injoignable depuis l'hôte
+
+En mode réseau **NAT**, la VM reçoit une IP privée (ex. `10.0.2.15`) dans un réseau interne à
+VirtualBox. Trafic **VM → Internet** : OK. Trafic **hôte → VM** : **bloqué** → `ssh 10.0.2.15` donne
+`No route to host`.
+
+> Parallèle AWS : équivaut à une instance EC2 **sans IP publique** — elle sort, mais n'est pas joignable de l'extérieur.
+
+### 6.2 La solution : redirection de port (port forwarding)
+
+Configuration → Réseau → Interface 1 (NAT) → Avancé → **Redirection de ports** :
+
+| Champ | Valeur | Obligatoire |
+|---|---|---|
+| Protocole | TCP | oui |
+| IP hôte | `127.0.0.1` (toi seul y accèdes ; vide = tout le réseau) | non |
+| Port hôte | `2222` | oui |
+| IP invité | *(vide → VirtualBox trouve l'IP de la VM seul, robuste si elle change)* | non |
+| Port invité | `22` | oui |
+
+Connexion : `ssh -p 2222 debian@127.0.0.1`. VirtualBox relaie `127.0.0.1:2222` (sur l'hôte) vers
+`VM:22`. On ne vise jamais `10.0.2.15` directement (injoignable).
+
+### 6.3 ⚠️ Piège WSL : son 127.0.0.1 ≠ celui de Windows
+
+WSL2 a son **propre réseau isolé**. Depuis WSL, `127.0.0.1` = le loopback **de WSL**, pas celui de
+Windows où VirtualBox écoute → `Connection refused`. **Lancer le SSH depuis PowerShell (Windows)**,
+pas depuis WSL. (Contournement WSL : viser la passerelle `ip route | grep default | awk '{print $3}'`
+au lieu de `127.0.0.1`, mais PowerShell est plus simple.)
+
+### 6.4 Lire les messages d'erreur (diagnostic)
+
+| Message | Sens |
+|---|---|
+| `No route to host` | pas de chemin réseau (NAT sans redirection) |
+| `Connection refused` | chemin OK mais **rien n'écoute** sur le port (sshd arrêté, ou mauvais loopback WSL) |
+| `Permission denied` | on a **atteint** sshd, mais **auth** échouée (mot de passe/clé) |
+
+Côté VM, garder SSH actif au reboot : `sudo systemctl enable --now ssh` (piège start vs enable, §3.2).
+Mot de passe sans caractère spécial (`@`, `/`…) pour éviter les décalages de clavier VM ↔ hôte.
+
+---
+
+## 7. Niveaux CPU x86-64 (v1→v4) & kernel panic en VM
+
+### 7.1 Les niveaux de microarchitecture
+
+Les CPU 64 bits ont des **paliers** de jeux d'instructions. Un OS peut exiger un palier minimum.
+
+| Niveau | Époque | Instructions clés | Exige |
+|---|---|---|---|
+| v1 | 2003 | base 64 bits | — |
+| v2 | ~2009 | SSE4.2 | Debian/Ubuntu, **Rocky/RHEL 9** |
+| **v3** | ~2015 | **AVX2** | **Rocky/RHEL 10** ⭐ |
+| v4 | ~2017 | AVX-512 | — |
+
+### 7.2 Le piège VirtualBox
+
+VirtualBox **n'a pas de CPU** : il relaie celui de l'hôte. Mais par défaut il présente un CPU
+**générique bridé (~v2)**, même si l'hôte est plus récent — **pour la portabilité** (la VM doit pouvoir
+tourner sur une machine plus ancienne). Conséquence : **Rocky/RHEL 10** (qui exige v3) plante avec
+`Fatal glibc error: CPU does not support x86-64-v3`, alors que Debian/Ubuntu/Rocky 9 (v2) passent sans rien faire.
+
+### 7.3 Correctif : exposer le vrai CPU
+
+VM **éteinte**, dans PowerShell :
+
+```powershell
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" modifyvm "<nom_vm>" --cpu-profile host
+```
+
+`--cpu-profile host` lève le bridage → la VM voit l'AVX2/v3 réel. Contrepartie : la VM devient liée à un
+CPU moderne (sans importance pour un lab local). Pour Rocky 10 en VM : penser aussi **4 Go de RAM** (l'installateur
+Anaconda plante en OOM avec 2 Go) et **chipset ICH9 + EFI**.
+
+Syntaxe officielle (VM **arrêtée** uniquement) : `VBoxManage modifyvm <vmname> [--cpu-profile=host | ...]`.
+Vérifier / lister :
+
+```powershell
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" showvminfo "<nom_vm>" | Select-String "CPU"
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" list cpu-profiles
+```
+
+Source : manuel VirtualBox, section *VBoxManage modifyvm* —
+https://www.virtualbox.org/manual/topics/vboxmanage.html#vboxmanage-modifyvm
+
+### 7.4 Kernel panic = PID 1 est mort
+
+`Kernel panic - not syncing: Attempted to kill init!` = l'équivalent du BSOD Windows : le noyau s'arrête
+car **PID 1 (init/systemd) est mort**. Rappel : **PID 1 ne doit jamais mourir** (même criticité que le
+PID 1 d'un conteneur). Causes typiques en VM : RAM insuffisante, exigence CPU non satisfaite.
+
+---
+
+## 8. Partitionnement, systèmes de fichiers & LVM
+
+### 8.1 Les 4 décisions d'une install serveur
+
+1. **Distribution** (Debian/Ubuntu vs Red Hat/Rocky/Alma)
+2. **Support d'installation** : ISO branchée en VM, ou **clé USB amorçable** (Rufus/Etcher/`dd`) pour une machine physique
+3. **Découpage du disque** (partitions classiques vs **LVM**)
+4. **Reproduire l'install** : preseed (Debian), autoinstall (Ubuntu), **Kickstart** (Red Hat), **cloud-init** (cloud/EC2) — le cœur DevOps, pont vers Ansible/Terraform
+
+> En VM, l'ISO se branche directement (lecteur optique virtuel) → pas de clé USB. La clé USB amorçable
+> sert à démarrer une **machine physique** vide. Côté cloud, jamais nécessaire (image + cloud-init).
+
+### 8.2 Les partitions de base (install EFI)
+
+| Partition | Rôle |
+|---|---|
+| **ESP** | démarrage UEFI (contient GRUB), montée sur `/boot/efi` — n'existe qu'en mode EFI |
+| **ext4** (`/`) | système de fichiers Linux (OS + données). Debian/Ubuntu = ext4 ; Red Hat = souvent **XFS** |
+| **swap** | rallonge de RAM sur disque (quand la RAM est pleine) |
+
+### 8.3 LVM (Logical Volume Manager)
+
+Couche d'abstraction qui rend le stockage **élastique**. Trois étages :
+
+```
+Disques physiques ──> PV (Physical Volume) ──> VG (Volume Group, le "pool") ──> LV (Logical Volume)
+                                                                                   └─> formaté ext4/xfs, monté sur /, /var...
+```
+
+| Terme | C'est quoi |
+|---|---|
+| **PV** | un disque/partition donné à LVM |
+| **VG** | tous les PV réunis en un réservoir |
+| **LV** | "partition" élastique taillée dans le VG |
+
+**Superpouvoir : redimensionner à chaud** (sans reboot, sans repartitionner) :
+
+```bash
+lvextend -L +5G /dev/vg0/var    # agrandir le volume
+resize2fs /dev/vg0/var          # étendre le système de fichiers (ext4 ; xfs_growfs pour XFS)
+```
+
+Aussi : **ajouter un disque** au VG pour agrandir le pool, **snapshots** pour sauvegarder avant une
+opération risquée. Partitionnement classique = tailles **figées** → `/var` plein = repartitionner (risqué).
+LVM = quasi universel en prod, **testé en RHCSA/LFCS**. À l'install : option « Assisté - tout le disque avec LVM ».
+
+---
+
+## 9. RHEL et ses rebuilds (AlmaLinux, Rocky) : compatibilité
+
+### 9.1 Le modèle
+
+**RHEL** (Red Hat Enterprise Linux) = distribution **payante** de référence en entreprise (support +
+stabilité 10 ans). Mais Linux est **open source** → Red Hat publie son code. Des **rebuilds** gratuits le
+**recompilent** : **AlmaLinux** et **Rocky Linux** = « RHEL, mais gratuit et communautaire ».
+
+### 9.2 Pourquoi la compatibilité est TOUT l'intérêt
+
+Les entreprises font tourner des logiciels **certifiés RHEL** (Oracle, SAP, bancaire). Un clone n'a de
+valeur que s'il garantit que ces logiciels tournent **à l'identique**. D'où deux niveaux de promesse :
+
+| Promesse | Signifie |
+|---|---|
+| **Binairement compatible** | un programme compilé pour RHEL s'exécute **tel quel** (même ABI), sans recompilation |
+| **Bug pour bug** | reproduit RHEL **à l'identique, bugs compris** (fidélité maximale) |
+
+### 9.3 Le tournant 2023 et les deux stratégies
+
+En **2023, Red Hat a restreint l'accès au code source** (réservé aux clients) pour freiner les clones.
+Réactions divergentes :
+
+| Rebuild | Stratégie | Terme |
+|---|---|---|
+| **Rocky Linux** | rester une **copie carbone** de RHEL | **bug pour bug** |
+| **AlmaLinux** | compatibilité **applicative**, s'autorise à corriger des bugs avant RHEL | **binairement compatible** |
+
+Le vocabulaire reflète donc un **choix stratégique**, pas un détail technique.
+
+### 9.4 Pourquoi ça compte en DevSecOps
+
+- Proposer du **RHEL gratuit** (Alma/Rocky) quand le support officiel n'est pas requis.
+- Comprendre les **images de base** de conteneurs (`rockylinux:9`, `almalinux:10`…).
+- La compatibilité = **réduction de risque** : les applis certifiées RHEL tournent sans surprise.
+- Les deux ISO existent aussi en variante **`x86_64_v2`** (CPU plus anciens) tout en restant la v10 — voir §7.
+
+---
+
+## 10. Installer un OS : VM (ISO) vs clé USB bootable (bare-metal)
+
+### 10.1 Les 4 étapes d'une install bare-metal
+
+1. **ISO** téléchargée + **vérifiée** (SHA-512 + GPG, cf. DevSecOps.md §48)
+2. **Écrire l'ISO sur une clé USB** (la rendre bootable)
+3. **Booter la machine cible** sur la clé (menu de boot du firmware)
+4. **Installer** (identique à une VM : clavier, partitionnement/LVM, tasksel, GRUB)
+
+### 10.2 Graver la clé USB
+
+| Outil | OS | Sûreté |
+|---|---|---|
+| **Rufus** (rufus.ie) | Windows | ✅ ne liste que les clés **amovibles** → ne peut pas toucher le disque système |
+| `dd if=x.iso of=/dev/sdX bs=4M` | Linux | ⚠️ **dangereux** : mauvais `/dev/sdX` = disque système écrasé, **sans confirmation**. Vérifier avec `lsblk` d'abord |
+
+La gravure **efface toute la clé** (≥ 4 Go). En UEFI : Rufus gère le mode, parfois désactiver **Secure Boot**.
+
+### 10.3 Booter sur la clé
+
+Au démarrage, touche du **menu de boot** (souvent **F12/F11/Échap/F2/Suppr**, affichée brièvement) →
+choisir la clé USB. Équivalent physique de l'**ordre d'amorçage** réglé dans VirtualBox.
+
+### 10.4 VM vs bare-metal
+
+| Étape | VirtualBox | Bare-metal (USB) |
+|---|---|---|
+| Support | ISO branchée (virtuel) | clé USB gravée |
+| Boot | ordre d'amorçage VirtualBox | menu de boot du BIOS/UEFI |
+| Disque cible | `.vdi` **isolé** (zéro risque) | **vrai disque** ⚠️ |
+| Install | identique | identique |
+
+> **⚠️ Danger n°1 (bare-metal) :** à l'étape partitionnement, choisir le **mauvais disque** efface l'OS
+> existant (Windows inclus). Risque **inexistant** en VM. N'installer en bare-metal que sur une machine
+> **dédiée/sacrifiable**, jamais sur son poste principal.
+
+### 10.5 Rappel isolation WSL
+
+WSL est isolé de Windows **sauf** sous **`/mnt/c/...`** = le vrai disque Windows monté. Un `rm` sur
+`/mnt/c/` supprime de vrais fichiers Windows. Les commandes sur le système WSL propre (`/home`, `/`)
+n'ont aucun impact sur Windows.
+
+---
+
+## 11. Vagrant : des VM reproductibles en code
+
+### 11.1 Le rôle
+
+**Vagrant automatise la création de VM reproductibles.** Au lieu de cliquer dans VirtualBox (ISO,
+installateur, réseau, SSH), on décrit la VM dans un **`Vagrantfile`** et `vagrant up` la fournit prête.
+C'est de l'**Infrastructure as Code** pour le poste de dev (pendant cloud = Terraform). Vagrant pilote
+VirtualBox (le « provider »).
+
+### 11.2 La « box »
+
+Une **box** = une VM **déjà installée** (image toute faite, téléchargée depuis Vagrant Cloud). Plus
+besoin d'ISO ni d'installateur : `debian/trixie64` est déjà un Debian prêt, cloné instantanément.
+
+### 11.3 Le Vagrantfile
+
+```ruby
+Vagrant.configure("2") do |config|
+  config.vm.box = "debian/trixie64"
+  config.vm.hostname = "web-server"
+  config.vm.network "private_network", ip: "192.168.56.10"
+  config.vm.provider "virtualbox" do |vb|
+    vb.memory = 2048
+    vb.cpus = 2
+  end
+  config.vm.provision "shell", inline: "apt update && apt install -y nginx"
+end
+```
+
+### 11.4 Les commandes
+
+```bash
+vagrant up        # créer + démarrer
+vagrant ssh       # se connecter (SSH auto-configuré, pas de port forwarding manuel)
+vagrant halt      # éteindre
+vagrant destroy   # supprimer (repartir propre)
+```
+
+### 11.5 Intérêt DevOps & nuance
+
+- **IaC** : environnement décrit dans un fichier versionnable (Git).
+- **Reproductibilité** : `vagrant up` donne la même VM pour tout le monde.
+- **Multi-VM** : un Vagrantfile peut lancer plusieurs VM → idéal pour pratiquer **Ansible** (1 contrôleur + N cibles).
+- **Jetable** : `destroy` + `up` en secondes → expérimenter sans peur.
+
+> Nuance : Vagrant **cache** l'install (pas d'ISO/partitionnement). Pour **apprendre** l'install, la faire
+> à la main une fois est formateur ; Vagrant évite ensuite de la refaire 50 fois. Ordre : manuel d'abord, Vagrant ensuite.
+
+---
+
+## 12. Les 3 couches de l'automatisation (carte mentale)
+
+Chaque outil agit à un **moment différent** du cycle de vie d'une machine.
+
+```
+1. CRÉER la machine        → Terraform (cloud)  / Vagrant (local)
+2. INSTALLER l'OS          → preseed / Kickstart / autoinstall   (ou box pré-installée + cloud-init au 1er boot)
+3. CONFIGURER l'intérieur  → Ansible
+```
+
+| Couche | Question | Outils |
+|---|---|---|
+| **1. Infra** | « crée-moi une **machine** » | **Terraform** (cloud/prod), **Vagrant** (VM locale de dev) |
+| **2. Install OS** | « installe l'**OS** dessus » | **preseed** (Debian), **Kickstart** (Red Hat), **autoinstall** (Ubuntu), **cloud-init** (1er boot) |
+| **3. Config** | « configure ce qu'il y a **dedans** » | **Ansible** (paquets, users, services, fichiers) |
+
+**Analogie maison** : Terraform/Vagrant **construisent la maison** ; preseed/Kickstart/cloud-init = la
+**livraison standard** (OS de base) ; Ansible **meuble et aménage** (nginx, users, firewall…).
+
+### Distinctions à retenir
+
+- **Vagrant vs preseed/Kickstart** : Vagrant **saute l'install** (utilise une **box** déjà installée) ;
+  preseed/Kickstart **automatisent l'install elle-même** (répondre à l'installateur). cloud-init
+  **configure au 1er boot** (ce qui configure un EC2).
+- **Vagrant vs Terraform** : même idée (infra as code), échelle différente — Vagrant = **labo local**,
+  Terraform = **vraie infra cloud** (réseaux, bases, N VM).
+- **Vagrant vs Ansible** : **complémentaires**. Vagrant **crée** la VM, Ansible **configure l'intérieur**
+  (Ansible ne crée pas de VM). Vagrant peut **appeler Ansible** comme provisioner.
+
+### Affiner la carte : cloud-init vs Ansible, et la couche 2 sautée
+
+**cloud-init vs Ansible** (même couche 3 = configurer, mais cousins, pas jumeaux) :
+
+| | cloud-init | Ansible |
+|---|---|---|
+| Quand | **une fois**, au 1er boot | quand on veut, répété |
+| D'où | de **l'intérieur** de la machine | de **l'extérieur** (push SSH) |
+| Puissance | basique (bootstrap) | complet (rôles, boucles, N machines) |
+
+→ souvent combinés : cloud-init amorce (Python + clé SSH) puis **passe le relais à Ansible**.
+
+**La couche 2 (install OS) est souvent SAUTÉE** : Vagrant (box) et Terraform (AMI/image cloud) partent
+d'**images déjà installées** → l'OS est déjà sur le disque, pas besoin d'autoinstall/preseed/Kickstart.
+Ces derniers servent quand il n'y a **pas d'image toute faite** : **bare-metal / disque vide**.
+
+### La carte complète
+
+| Couche | Rôle | Outils | Analogie maison |
+|---|---|---|---|
+| **1** | créer la machine (CPU/RAM/disque) | Terraform, Vagrant | le terrain + la coquille |
+| **2** | installer l'OS (souvent sautée si image prête) | autoinstall, preseed, Kickstart | construire la maison |
+| **3** | configurer | cloud-init (express 1x), Ansible (complet, continu) | emménager |
+
+> Une « machine » créée en couche 1 inclut toujours un **disque** (stockage). Avec Vagrant/Terraform, ce
+> disque vient **déjà rempli** d'un OS (box/image) → couche 2 sautée. Un disque **vide** exige la couche 2.
+
+---
+
+## 13. autoinstall / preseed / Kickstart / cloud-init (install non interactive)
+
+Automatiser l'**installation de l'OS** = fournir à l'installateur un fichier de réponses, lu au démarrage.
+Un par famille d'installateur (cf. §8.1, §12) :
+
+| Fichier | Installateur | Distribution | Format |
+|---|---|---|---|
+| **autoinstall** (`user-data`) | Subiquity | Ubuntu | YAML (cloud-init) |
+| **preseed** | debian-installer | Debian | clés `d-i ...` |
+| **Kickstart** (`ks.cfg`) | Anaconda | RHEL/Rocky/Alma | directives Kickstart |
+| **cloud-init** | — | tous / cloud | YAML, au **1er boot** (configure un EC2) |
+
+### 13.1 Exemple autoinstall (Ubuntu)
+
+```yaml
+#cloud-config
+autoinstall:
+  version: 1
+  identity:
+    hostname: srv01
+    username: ubuntu
+    password: "$6$..."     # hash via: openssl passwd -6
+  ssh:
+    install-server: true
+    allow-pw: false
+```
+
+- **1ère ligne `#cloud-config` obligatoire**.
+- Mot de passe **jamais en clair** → **hash** `$6$...` (SHA-512) généré par `openssl passwd -6`.
+- `allow-pw: false` = SSH par **clé** uniquement (durcissement).
+
+### 13.2 Où le placer / le lancer
+
+- Fichiers **`user-data`** + **`meta-data`** (ce dernier peut être vide).
+- Méthode **NoCloud** : les mettre sur un support étiqueté **`cidata`** (petite ISO/USB), attaché comme
+  2e lecteur ; Subiquity le détecte. Parfois ajouter `autoinstall` aux paramètres noyau au menu GRUB.
+- Méthode **HTTP** : `python3 -m http.server`, puis au boot `autoinstall ds=nocloud-net;s=http://<ip>:8000/`.
+
+> Puissant mais **fiddly**. Pour s'entraîner vite sur des VM, **Vagrant** (box pré-installée) donne le même
+> résultat en `vagrant up`. autoinstall/preseed/Kickstart = la vraie compétence pour le **bare-metal/cloud** en entreprise.
+
+### 13.3 Noms de fichiers par famille
+
+| Famille | Fichier(s) | Extension | Nom imposé ? | Fourni via |
+|---|---|---|---|---|
+| **Ubuntu** (autoinstall) | **`user-data`** + **`meta-data`** | **aucune** | ✅ **strict** (détecté par le support `cidata`) | image/USB `cidata` ou HTTP |
+| **Debian** (preseed) | **`preseed.cfg`** | `.cfg` | ❌ libre | boot `preseed/url=http://.../preseed.cfg` |
+| **RHEL/Alma** (Kickstart) | **`ks.cfg`** | `.cfg` | ❌ libre | boot `inst.ks=http://.../ks.cfg` |
+
+Validateurs : `cloud-init schema --config-file user-data` (Ubuntu/cloud-init), `ksvalidator -v RHEL10 ks.cfg` (pykickstart).
+
+### 13.4 Deux installateurs ISO = deux ISO distinctes
+
+Une install automatisée depuis ISO utilise **2 ISO séparées** :
+
+| ISO | Origine | Rôle |
+|---|---|---|
+| ISO de la distrib (Ubuntu…) | **téléchargée** (~2-3 Go) | **quoi** installer (l'installateur) |
+| ISO `cidata` | **fabriquée** (user-data + meta-data) (~Ko) | **comment** (les réponses) |
+
+Les deux sont attachées à la VM (2 lecteurs optiques). L'install se fait **dans une NOUVELLE VM** (pas sur
+l'hôte ni dans WSL) : WSL/Windows ne sert qu'à **écrire et valider** le fichier (atelier). Créer/valider un
+fichier **n'installe rien** (recette en attente) — contrairement à `vagrant up` qui **agit**.
+
+### 13.5 Install (Job 1) vs cloud-init (Job 2) — et la réutilisabilité
+
+Deux jobs distincts, souvent confondus :
+
+| Job | Quand | Même pour les 3 familles ? |
+|---|---|---|
+| **Job 1 — installer l'OS** (autoinstall/preseed/Kickstart) | pendant l'install | ❌ **3 formats incompatibles** |
+| **Job 2 — configurer** (cloud-init : users, paquets, SSH, fuseau) | au **1er boot** | ✅ **universel** |
+
+**Scénarios :**
+- **Install ISO** (VM/bare-metal) : Job 1 obligatoire ; cloud-init (Job 2) optionnel.
+- **Image cloud** (EC2) : **pas d'install** → **cloud-init SEUL** (collé dans « user data » de la console).
+
+**Imbriqué vs séparé (principe DRY) :** Ubuntu autorise à **imbriquer** le cloud-init dans l'autoinstall
+(sous-clé `autoinstall.user-data:`) → pratique pour une install Ubuntu **jetable**, mais **non réutilisable**
+(Debian/RHEL/cloud ne lisent pas `autoinstall:`). Pour **réutiliser** la config partout, garder le
+**cloud-init dans un fichier séparé et autonome** (`#cloud-config`), appliqué sur n'importe quelle famille
+ou instance cloud. Job 1 = spécifique par famille ; Job 2 = **un seul fichier commun** réutilisable.
+
+---
+
+## 14. Liens : physique (hard) vs symbolique
+
+Un **inode** = la structure qui contient les **données** d'un fichier ; un **nom** pointe vers un inode.
+
+| | Hard link (`ln a b`) | Lien symbolique (`ln -s a b`) |
+|---|---|---|
+| Nature | **2e nom** pour le même inode | fichier qui **pointe vers un chemin** |
+| Même inode ? | ✅ oui (même numéro) | ❌ non (inode distinct) |
+| Traverse les disques/FS | ❌ non (même filesystem) | ✅ oui |
+| Pointe vers un dossier | ❌ non | ✅ oui |
+| Se casse si la cible part | ❌ non | ⚠️ oui (lien mort) |
+| Visible (`ls -l` montre `→`) | ❌ non | ✅ oui |
+
+**Règles `ln` (ordre) :** `ln SOURCE NOUVEAU_NOM` — la **source doit exister**, le **nouveau nom ne doit pas**
+(sinon `File exists` ; `-f` écrase). Comme `cp`/`mv` : « DE → VERS ». On **ne crée pas** le 2e fichier avant.
+Le compteur de liens (après les permissions) = nombre de noms ; les données ne disparaissent qu'à **0**.
+
+**Usages réels :** le **symbolique domine** (`/boot/vmlinuz`, usr-merge, `systemctl enable`, nginx
+`sites-enabled`, `/etc/alternatives`, déploiement `current →`). Le **physique** sert surtout aux
+**sauvegardes dédupliquées** (rsync `--link-dest`, Time Machine).
+
+---
+
+## 15. Gestion de fichiers : apt vs /opt, et le mythe /tmp
+
+### 15.1 `apt`/`dnf` (chemins gérés) vs `/opt` (dépôt manuel)
+
+| | `apt`/`dnf` | `/opt` |
+|---|---|---|
+| Qui décide les chemins | **le paquet** (fixe : `/usr`, `/etc`, `/var`) | **toi/ton script** |
+| Dossier courant compte ? | ❌ jamais | n'importe où si tu ne précises pas (`tar -C /opt`) |
+| Suivi / désinstall | base de données, `apt remove` | manuel (`rm -rf`) |
+
+`/opt` = convention pour les apps **hors** gestionnaire de paquets. Rien n'y va automatiquement.
+
+### 15.2 Le mythe `/tmp = RAM vidé au reboot` (souvent FAUX)
+
+Ça **dépend de la distro** (vérifier : `df -Th /tmp`) :
+- **Ubuntu 24.04** : `/tmp` = **dossier sur disque** (ext4), vidé par **systemd-tmpfiles** (règle `D /tmp ... 30d`) — pas la RAM.
+- **Debian 13 / Fedora / Arch** : `/tmp` = **tmpfs** (RAM) → vidé au reboot.
+- **AlmaLinux 10** : `/tmp` sur disque, règle `q ... 10d` (pas de `D`) → **survit au reboot**, purge >10j.
+
+Règles tmpfiles : `D` = vider au boot ; `q`/`Q` = ne pas vider ; `#` = désactivé ; `30d` = purge les vieux
+fichiers. **Ne jamais compter sur le reboot pour nettoyer** ; créer les temporaires avec **`mktemp`**
+(nom unique → anti-collision et anti-attaque par lien symbolique).
+
+---
+
+## 16. Systèmes de fichiers : classiques, union (Docker), CoW, spécialisés
+
+### 16.1 Les 3 familles
+
+| Famille | Exemples | CoW ? | Rôle |
+|---|---|---|---|
+| **Classiques** | ext4 (défaut Debian/Ubuntu), xfs (défaut RHEL) | ❌ | stocker des fichiers sur une partition (ton `/`) |
+| **Union (empilement)** | **OverlayFS** | ✅ (par couches) | socle des **images de conteneurs** |
+| **CoW natifs** | Btrfs (dans le noyau), ZFS (hors noyau) | ✅ (intégré) | snapshots/clones instantanés |
+
+### 16.2 Copy-on-write (CoW) : 2 sources
+
+**CoW = « ne copie pas tant qu'on n'écrit pas »** : données partagées ; à la 1ʳᵉ modif → copie privée du fichier changé.
+
+| Source du CoW | Qui le fournit | Marche sur |
+|---|---|---|
+| **Union** (OverlayFS) | le FS d'empilement **lui-même** | ext4/xfs (pas de CoW natif) |
+| **Natif** (Btrfs/ZFS) | **le FS lui-même** | si l'hôte est en Btrfs/ZFS |
+
+### 16.3 Docker : OverlayFS vs overlay2
+
+- **OverlayFS** = le FS d'empilement **du noyau** (la techno).
+- **overlay2** = le **pilote de stockage Docker** qui **utilise** OverlayFS (nom affiché par `docker info`).
+- → **Même chose, deux niveaux.** Le CoW de Docker vient de là, **par-dessus ext4/xfs** (pas besoin de Btrfs).
+
+```
+Docker → pilote overlay2 → OverlayFS (noyau) → ext4/xfs (hôte) → disque
+```
+Le pilote **dépend de l'hôte** : `overlay2` sur ext4/xfs (défaut, ~99%) ; `btrfs`/`zfs` seulement si l'hôte l'est.
+Vérifier : `docker info | grep -iE "storage driver|backing filesystem"`.
+
+### 16.4 Ce qu'on voit dans un conteneur
+
+Arbre Linux complet (`/etc`, `/bin`, `/usr`…) = **userland de l'IMAGE**, isolé par namespaces (≠ hôte).
+Mais le **NOYAU est partagé** avec l'hôte (différence clé conteneur vs VM).
+- `docker run debian cat /etc/os-release` → "Debian" (userland de l'image)
+- `docker run debian uname -r` → noyau de **l'hôte** (partagé)
+Dossiers spéciaux (hors image) : `/proc`,`/sys` (virtuels, noyau), `/dev` (minimal, injecté Docker), `/etc/hosts|resolv.conf` (réseau Docker).
+
+### 16.5 FS spécialisés
+
+| FS | Usage |
+|---|---|
+| **FAT32 / exFAT** | échange multi-OS (USB/SD) ; **FAT32 imposé pour l'ESP** (l'UEFI ne lit que ça, cf. §8 et DevSecOps.md §57) |
+| **tmpfs** | FS **en RAM**, volatil, pour `/tmp`, `/run` (cf. mythe `/tmp` §15) |
+| **F2FS** | optimisé **flash** (mobile, embarqué) |
+| **ZFS** | intégrité, snapshots, pools RAID-Z ; **hors noyau** (licence **CDDL** jugée incompatible GPL → module externe) |
+
+> Deux licences **libres** peuvent être **incompatibles entre elles** (ZFS CDDL vs noyau GPL) → ZFS reste hors du système standard ; Btrfs, lui, est **dans** le noyau.
+
+---
+
+## 17. NFS : partage réseau, exports, le piège `no_subtree_check`, Swarm/K8s
+
+NFS (Network File System) = partager un dossier d'un serveur vers plusieurs clients, comme s'il était local. NFSv4.2 : **un seul port TCP 2049**, plus besoin de rpcbind/mountd/statd. Paquet : `nfs-kernel-server` (Debian/Ubuntu) **ou** `nfs-utils` (RHEL/Rocky/AlmaLinux, serveur **et** client).
+
+### 17.1 Exports (`/etc/exports`) et racine NFSv4
+
+Une racine (`fsid=0`) sert de point d'entrée ; les clients montent **relativement** à cette racine.
+
+```
+/srv/nfs         <RESEAU>/24(rw,sync,fsid=0,crossmnt,no_subtree_check)
+/srv/nfs/partage <RESEAU>/24(rw,sync,no_subtree_check,no_root_squash)
+/srv/nfs/projets <RESEAU>/24(ro,sync,no_subtree_check,all_squash)
+```
+→ `/srv/nfs/partage` se monte via `<IP_SERVEUR>:/partage` (relatif à `fsid=0`), **pas** `:/srv/nfs/partage`.
+Appliquer : `sudo exportfs -ra` · vérifier : `sudo exportfs -v`.
+
+| Option | Sens |
+|---|---|
+| `rw` / `ro` | lecture-écriture / lecture seule |
+| `sync` | écrit sur disque avant de répondre (toujours en prod) |
+| `fsid=0` | désigne la racine du pseudo-FS NFSv4 (**une seule** ligne) |
+| `root_squash` (défaut) | le root du client devient `nobody` (sécurité) |
+| `no_root_squash` | le root reste root (machines de confiance : Ansible…) |
+| `all_squash` | **tous** les utilisateurs deviennent `nobody` (partage public) |
+
+### 17.2 Le squash → propriétaire `nobody`
+
+Un fichier écrit affiché `nobody:nobody` côté serveur = **squash à l'œuvre** (voulu : un root client ne devient pas root serveur). Ce n'est **pas** un bug idmapd si les exports ont `root_squash`/`all_squash`.
+
+### 17.3 Piège de test : `tee` affiche TOUJOURS
+
+`echo x | sudo tee fichier` imprime `x` à l'écran **même si l'écriture échoue** (tee recopie stdin→stdout ; l'erreur part sur **stderr**). Donc l'affichage ne prouve **rien**.
+→ Tester une **interdiction** = vérifier le **résultat réel** + le **code retour** :
+```
+echo test | sudo tee /mnt/nfs-projets/x.txt ; echo "code=$?"
+```
+`code=0` = réussi ; `code≠0` + `Read-only file system` = refusé. (Même logique que `curl` sans `-k` → `000`, ou HAProxy non `reload`.)
+
+### 17.4 LE bug : `no_subtree_check` + même système de fichiers
+
+Observé : un partage **`ro`** laissait quand même écrire. Cause (documentée, man `exports`) :
+
+> `no_subtree_check` : le serveur vérifie seulement que le fichier est sur un **système de fichiers exporté**, pas dans le **sous-arbre exporté**.
+
+Si les 3 partages sont des **sous-dossiers du même système de fichiers** (ex. tout sur `/`), et que la racine `/srv/nfs` est exportée **`rw`** : écrire dans `projets` passe le test « le fichier est-il sur un FS exporté ? » → **oui via la racine `rw`** → autorisé. Le `ro` du *dossier* projets n'est jamais consulté.
+**Preuve** : les fichiers écrits via `no_root_squash` (partage) sortaient quand même `nobody:nobody` → ils étaient traités par les règles de **la racine** (`root_squash`), pas du sous-export.
+
+### 17.5 « Système de fichiers exporté » = un volume monté (pas un dossier)
+
+Pour NFS, « système de fichiers » = une **partition/volume formaté et monté** (une ligne `lsblk` avec `FSTYPE` + `MOUNTPOINT`), **pas** un répertoire. Si `findmnt /srv/nfs` ne renvoie rien → ce n'est pas un montage, juste un dossier de `/`. Tout `/srv/nfs/*` vit alors sur **un seul** volume → le `ro`/`rw` s'accroche au **volume**, qu'un parent `rw` écrase.
+
+### 17.6 Fix (lever l'ambiguïté)
+
+| Option | Comment | Portée |
+|---|---|---|
+| **`subtree_check`** | remplace `no_subtree_check` → le serveur vérifie le sous-arbre, le `ro` mord | garde la structure, mais perf/renommages fragiles |
+| **FS dédié** (bind mount ou **disque** séparé) | `mkfs.xfs /dev/sdX` + `mount … /srv/nfs/projets` → projets = son propre volume | **robuste, toutes distros** (méthode prod) |
+
+Avec un FS dédié, le test devient « le fichier est sur `sdX` ; `sdX` est exporté ? » → **oui, en `ro` seulement** → écriture refusée. Règle prod : **un export = un système de fichiers**.
+> Une config qui marche chez l'auteur d'un guide (ex. sur Ubuntu) peut **échouer ailleurs** (RHEL) : les exports imbriqués même-FS + `no_subtree_check` = comportement **dépendant du noyau**. Leçon : ne pas compter dessus.
+
+### 17.7 NFS pour Docker Swarm / Kubernetes (stockage partagé RWX)
+
+Besoin : derrière un load balancer, un fichier uploadé sur `web1` doit exister sur `web2` → **store partagé** (comme Redis pour les sessions, DevSecOps.md §54, mais pour les fichiers).
+
+- **Swarm** : volume NFS monté par chaque nœud.
+  ```
+  docker volume create --driver local --opt type=nfs \
+    --opt o=addr=<IP_SERVEUR>,rw,nfsvers=4 --opt device=:/partage data-partagee
+  ```
+- **Kubernetes** : PV/PVC en **`ReadWriteMany` (RWX)**.
+
+| accessMode | Sens | Techno |
+|---|---|---|
+| **RWO** (ReadWriteOnce) | 1 seul nœud | bloc (EBS, iSCSI, un disque) |
+| **ROX** (ReadOnlyMany) | plusieurs nœuds, lecture seule | configs/statique |
+| **RWX** (ReadWriteMany) | plusieurs nœuds lecture-écriture | **NFS**, EFS, CephFS |
+
+Le stockage **bloc** est **RWO** (un seul écrivain, sinon corruption — cf. iSCSI) ; **NFS = RWX natif**, d'où son usage quand plusieurs pods/nœuds écrivent le même dossier.
+⚠️ Pièges terrain : NFS = **SPOF** (serveur unique) → en prod, managé (**AWS EFS**, **Azure Files**, **GCP Filestore**) ou HA ; **jamais pour une base de données** (→ bloc RWO + réplication native) ; souvent remplacé par du **stockage objet (S3/MinIO)** pour les uploads.
+
+### 17.8 Identités : UID/GID numériques & idmapd
+
+NFS compare des **UID/GID numériques**, jamais des noms. Si `bob` = 1000 côté serveur et 1001 côté client → mauvais propriétaire. Deux approches : **synchroniser les UID/GID**, ou **idmapd** (traduit les noms).
+
+`/etc/idmapd.conf` :
+```
+[General]
+Domain = lab.local
+
+[Mapping]
+Nobody-User = nobody
+Nobody-Group = nobody
+```
+- **`Domain`** : on ne le **découvre pas**, on le **choisit** ; seule règle = **identique partout** (serveur + clients). Pas besoin d'un vrai domaine DNS (sauf Kerberos/AD). Lire celui en vigueur : **`nfsidmap -d`** (le lancer sur chaque machine pour comparer). Par défaut (non fixé), NFSv4 le devine du domaine DNS (`hostname -f`) → flou en lab → le fixer en dur.
+- **`Nobody-User`/`Nobody-Group`** : valeurs **locales à chaque distro** (c'est normal qu'elles diffèrent) — `nobody`/**`nobody`** sur AlmaLinux/RHEL (pas de `nogroup`), `nobody`/**`nogroup`** sur Debian/Ubuntu. Vérifier : `id nobody`, `getent group nobody nogroup`. Redémarrer : `sudo systemctl restart nfs-idmapd`.
+- **Nuance `sec=sys`** (sans Kerberos) : les noyaux récents passent souvent les **UID/GID numériques directement** → idmapd sert surtout à traduire des **noms** (et toujours en Kerberos). Un `nobody:nobody` dû au **squash** ne se corrige **pas** avec idmapd.
+
+### 17.9 Squash vs bug idmapd : comment distinguer (test décisif)
+
+Tous les fichiers en `nobody` ? Deux causes **très** différentes :
+
+| | **Squash** (voulu) | **Bug idmapd** |
+|---|---|---|
+| `ls` **local sur le serveur** | `nobody` (le fichier **est** nobody sur disque) | le **vrai** user (ex. `aya`) |
+| `ls` côté **client** | `nobody` | `nobody` |
+| Cause | `root_squash`/`all_squash` | `Domain` différent **ou** `nfs-idmapd` arrêté |
+| Correction | aucune (normal) | aligner `Domain`, relancer le service |
+
+→ **Le test qui tranche : regarder `ls` en LOCAL sur le serveur.** Si le fichier y est **déjà** `nobody`, c'est le **squash** (problème d'écriture, pas d'affichage). Le bug idmapd est un problème **d'affichage** : le serveur montre le vrai user, seul le client voit `nobody`.
+Indice bonus : un groupe affiché en **numéro brut** (`65534`) au lieu d'un nom = idmapd qui ne traduit pas ; un nom différent par distro (`nobody` vs `nogroup` pour le **même GID 65534**) = idmapd qui **marche**.
+Tester idmapd pour de vrai : écrire **en tant qu'utilisateur normal** (pas `sudo`) sur un export **sans squash**, l'utilisateur devant exister **des deux côtés** (idmapd mappe par **nom**) → le fichier doit garder ce nom, pas `nobody`.
+
+### 17.10 Remonter le partage : quand c'est utile (et quand c'est inutile)
+
+Le client **met en cache** les attributs (propriétaire) et les correspondances idmap → un changement n'apparaît pas en direct.
+
+| Tu as changé… | Démonter/remonter nécessaire ? |
+|---|---|
+| le `Domain` idmapd | ❌ non → `sudo nfsidmap -c` (vide le cache) suffit ; le cache attributs expire seul (`actimeo`) |
+| les **options d'export** serveur (`ro`/`rw`, squash, fsid) | ✅ oui → remontage propre, sinon le cache client **te trompe** (le piège `ro` du §17.4) |
+
+En **prod**, on évite l'`umount` (process actifs → `target is busy`) : on préfère `nfsidmap -c` ou laisser le cache expirer. Le démontage est surtout un **réflexe de lab**.
+
+### 17.11 Performances NFS : mesurer, puis régler (méthode en 3 temps)
+
+Règle d'or : **mesurer → changer UNE chose → re-mesurer**. Sans base, aucun gain n'est attribuable.
+
+**1) Benchmark de référence — côté CLIENT** (c'est l'expérience réelle du client) :
+```
+dd if=/dev/zero of=/mnt/nfs-partage/bench bs=1M count=100 oflag=direct   (écriture)
+dd if=/mnt/nfs-partage/bench of=/dev/null bs=1M iflag=direct             (lecture)
+```
+⚠️ Si client et serveur sont sur le **même hôte**, on mesure le **cache RAM**, pas le réseau. Bench réaliste = **client distant**, **jeu > RAM**, cache vidé : `echo 3 | sudo tee /proc/sys/vm/drop_caches`.
+
+**2) Tuning du montage — côté CLIENT** (les options de montage vivent côté client) :
+
+| Option | Rôle |
+|---|---|
+| `rsize=1048576` / `wsize=1048576` | blocs lus/écrits de 1 Mio → **moins d'allers-retours** réseau |
+| `noatime` | ne pas réécrire la date d'accès à chaque lecture (moins d'écritures) |
+| `nconnect=4` | **4 connexions TCP parallèles** (contourne la limite d'une seule, bridée par la latence) |
+| `_netdev` / `nofail` | attendre le réseau au boot / ne pas bloquer le démarrage si indisponible |
+
+**3) Tuning système (`sysctl`) — côté CLIENT ET SERVEUR** (une connexion TCP a 2 bouts) : agrandir les **tampons réseau** `net.core.rmem_max`/`wmem_max`.
+
+**Tampon (buffer)** = zone de RAM où les données **attendent** entre un côté rapide (réseau) et un côté lent (l'appli) — comme une **boîte aux lettres**. Plus elle est grande, moins l'émetteur fait de pauses → débit plus élevé. Loi : **débit ≈ taille du tampon ÷ latence** (produit bande-passante × délai). `rmem` = tampon de réception, `wmem` = tampon d'émission.
+
+---
+
+## 18. `dd` : copie d'octets bas niveau (bench, images disque)
+
+`dd` copie des **octets bruts** d'une **entrée** vers une **sortie**, bloc par bloc. Le « copier-coller » bas niveau d'Unix.
+
+| Paramètre | Sens |
+|---|---|
+| **`if=`** | **i**nput **f**ile = d'où on **LIT** (entrée) |
+| **`of=`** | **o**utput **f**ile = où on **ÉCRIT** (sortie) |
+| `bs=1M` | **b**lock **s**ize = taille d'un bloc (1 Mio) |
+| `count=100` | nombre de blocs → 100 × 1 Mio = 100 Mio |
+| `oflag=direct` / `iflag=direct` | écriture/lecture **directe**, **contourne le cache RAM** (indispensable pour un vrai bench) |
+
+Fichiers spéciaux : **`/dev/zero`** = source infinie de zéros (générer des données) ; **`/dev/null`** = trou noir (jeter les données lues). Sortie `100+0 enregistrements` = 100 blocs complets, `+0` partiel.
+> ⚠️ Surnommé **« disk destroyer »** : `of=/dev/sda` **écrase le disque entier** sans confirmation. **Vérifier `of=` deux fois.**
+
+---
+
+## 19. Bits, octets & caractères : encodage et compression
+
+| Unité | C'est quoi | Taille |
+|---|---|---|
+| **bit** | la plus petite info : **0 ou 1** | — |
+| **octet** (byte) | **8 bits** | 8 bits |
+| **caractère ASCII** (`A`) | **1 octet** | 8 bits |
+
+**Pourquoi pas 1 bit par lettre ?** Un bit = **2 possibilités** seulement (comme une question oui/non). Coder une lettre = la **distinguer parmi 100+ caractères** (alphabet + chiffres + ponctuation) → il faut ~7 bits. Chaque bit **double** les combinaisons : 2ⁿ (7 bits = 128 = tout l'ASCII).
+
+**Le « gaspillage » est réel** : l'ASCII d'origine tient sur **7 bits** ; le 8ᵉ et le calage sur l'octet = **confort matériel** (la mémoire s'adresse par octets, tout est multiple de 8).
+
+**L'alternative = la compression** : donner des codes **courts aux caractères fréquents**, longs aux rares = **codage de Huffman** (cœur de ZIP/gzip). ASCII = simple mais fixe ; compression = efficace mais complexe.
+
+⚠️ **UTF-8** : seuls les caractères simples (a–z, 0–9) = 1 octet. Accentués (`é` = 2 octets), emojis (😀 = 4 octets) = plus.
+Rappel stockage : 1 secteur = 512 octets = 512 lettres ASCII ; un bench `dd` de 100 Mio ≈ 100 millions de lettres.
+
+---
+
+## 20. NFS + Kerberos (`sec=krb5p`) de bout en bout : AlmaLinux (KDC+serveur) ↔ Ubuntu (client)
+
+Déploiement complet NFSv4 chiffré par Kerberos. Corrige `sec=sys` (confiance aveugle à l'UID, cf. §17) par un **ticket cryptographique** obligatoire. Testé bout en bout.
+
+### Architecture du lab
+
+| Rôle | OS | FQDN | IP | Interface / Zone |
+|---|---|---|---|---|
+| **KDC + serveur NFS** | AlmaLinux/RHEL | `rhel.lab.local` | `<IP_SERVEUR>` | `enp0s8` (zone `internal`) |
+| **Client NFS** | Ubuntu | `ubuntu.lab.local` | `<IP_CLIENT>` | réseau interne |
+| **Realm Kerberos** | — | `LAB.LOCAL` (toujours MAJUSCULES) | — | — |
+
+### Phase 1 — Étapes communes sur LES DEUX machines
+
+Kerberos exige une **résolution de noms directe ET inverse** parfaite et une **horloge synchronisée** (tolérance max 5 min).
+
+**1.1 Synchroniser l'horloge (NTP)**
+```
+sudo timedatectl set-ntp true
+timedatectl
+```
+`set-ntp true` : active la synchro automatique (chrony / systemd-timesyncd).
+
+**1.2 Résolution de noms dans `/etc/hosts` (sans écraser l'existant)**
+```
+sudo tee -a /etc/hosts << 'EOF'
+<IP_SERVEUR>   rhel.lab.local rhel
+<IP_CLIENT>    ubuntu.lab.local ubuntu
+EOF
+```
+`tee -a` = ajoute à la fin ; `<< 'EOF'` = here-document (injecte le bloc tel quel).
+🔀 **KDC 3ᵉ machine séparée** : ajoute aussi sa ligne (ex. `kdc.lab.local`) dans `/etc/hosts` sur **toutes** les machines.
+
+**1.3 Créer l'utilisateur Unix de test `aya`** (sans slash final sur le shell)
+```
+sudo useradd -m -s /bin/bash aya
+```
+`-m` crée `/home/aya` ; `-s /bin/bash` (pas `/bin/bash/` → `Not a directory`).
+
+### Phase 2 — Serveur `rhel.lab.local` (AlmaLinux/RHEL)
+
+**2.1 Nom d'hôte complet (FQDN)**
+```
+sudo hostnamectl set-hostname rhel.lab.local
+hostname -f
+```
+`hostname -f` doit renvoyer `rhel.lab.local` (Kerberos vérifie le FQDN).
+
+**2.2 Installer KDC + NFS (famille Red Hat)**
+```
+sudo dnf install -y krb5-server krb5-workstation nfs-utils
+```
+`krb5-server` = démons KDC (`krb5kdc`) + admin (`kadmind`) ; `krb5-workstation` = outils (`kinit`, `klist`, `kdestroy`, `kadmin`) ; `nfs-utils` = serveur/client NFS + démons GSS (`gssproxy`, `rpc.gssd`).
+🔀 **KDC 3ᵉ machine** : sur le serveur NFS, installer seulement `krb5-workstation nfs-utils` ; `krb5-server` uniquement sur le KDC dédié.
+
+**2.3 `/etc/krb5.conf` (conserver commentaires `#` et crypto-policies)**
+Sauvegarder puis **éditer** (`sudo vi`) — laisser `includedir /etc/krb5.conf.d/` intact, adapter les 3 blocs :
+```
+sudo cp /etc/krb5.conf /etc/krb5.conf.bak
+```
+```
+[libdefaults]
+    default_realm = LAB.LOCAL
+    dns_lookup_realm = false
+    dns_lookup_kdc = false
+
+[realms]
+    LAB.LOCAL = {
+        kdc = rhel.lab.local
+        admin_server = rhel.lab.local
+    }
+
+[domain_realm]
+    .lab.local = LAB.LOCAL
+    lab.local = LAB.LOCAL
+```
+🔀 **KDC 3ᵉ machine** : mettre le FQDN du KDC dans `kdc =` et `admin_server =`.
+
+**2.4 Configurer le KDC (`/var/kerberos/krb5kdc/`) et créer la base**
+Remplacer `EXAMPLE.COM` par `LAB.LOCAL` **sans effacer** les paramètres crypto système :
+```
+sudo sed -i 's@EXAMPLE\.COM@LAB.LOCAL@g' /var/kerberos/krb5kdc/kdc.conf /var/kerberos/krb5kdc/kadm5.acl
+sudo kdb5_util create -s -r LAB.LOCAL
+```
+`sed -i 's@…@…@g'` = remplace en place (séparateur `@`) ; `kdb5_util create -s -r` = crée la base du realm (`-r`) + le stash file (`-s`, mot de passe maître chiffré → démarrage auto au boot).
+🔀 **KDC 3ᵉ machine** : cette étape s'exécute **uniquement** sur le KDC.
+
+**2.5 Créer les principals et extraire la clé du service NFS** (KDC local → `kadmin.local`)
+```
+sudo kadmin.local -q "addprinc admin/admin@LAB.LOCAL"
+sudo kadmin.local -q "addprinc -randkey nfs/rhel.lab.local"
+sudo kadmin.local -q "ktadd -k /etc/krb5.keytab nfs/rhel.lab.local"
+sudo chmod 600 /etc/krb5.keytab
+```
+`admin/admin` = compte admin Kerberos (choisir un `<MOT_DE_PASSE>`) ; `-randkey` = clé aléatoire (service, pas de mot de passe humain) ; `ktadd` = exporte la clé dans `/etc/krb5.keytab` ; `chmod 600` = lecture root seule.
+🔀 **KDC 3ᵉ machine** : sur le serveur NFS, pas de `kadmin.local` → utiliser `kadmin` distant :
+```
+sudo kadmin -p admin/admin -q "addprinc -randkey nfs/rhel.lab.local"
+sudo kadmin -p admin/admin -q "ktadd -k /etc/krb5.keytab nfs/rhel.lab.local"
+sudo chmod 600 /etc/krb5.keytab
+```
+
+**2.6 Démarrer le KDC + ouvrir le pare-feu (zone `internal`)**
+Vérifier la zone active : `sudo firewall-cmd --get-active-zones`.
+```
+sudo systemctl enable --now krb5kdc kadmin
+sudo firewall-cmd --zone=internal --permanent --add-service=kerberos --add-service=kadmin --add-service=kpasswd --add-service=nfs
+sudo firewall-cmd --reload
+```
+`--zone=internal` indispensable si l'interface interne n'est pas en zone `public`.
+🔀 **KDC 3ᵉ machine** : ouvrir `kerberos`/`kadmin`/`kpasswd` sur le KDC ; seulement `nfs` sur le serveur NFS.
+
+**2.7 Exports NFSv4 chiffrés (`sec=krb5p`) avec `fsid` distincts**
+```
+sudo mkdir -p /srv/nfs/partage /srv/nfs/projets
+sudo chmod 777 /srv/nfs/partage
+sudo cp /etc/exports /etc/exports.bak
+
+sudo tee /etc/exports << 'EOF'
+# Exports NFSv4 sécurisés avec Kerberos (authentification + intégrité + chiffrement krb5p)
+/srv/nfs         <RESEAU>/24(rw,sync,fsid=0,crossmnt,no_subtree_check,sec=krb5p)
+/srv/nfs/partage <RESEAU>/24(rw,sync,fsid=1,no_subtree_check,no_root_squash,sec=krb5p)
+/srv/nfs/projets <RESEAU>/24(ro,sync,fsid=2,no_subtree_check,all_squash,sec=krb5p)
+EOF
+
+sudo exportfs -rav
+sudo systemctl enable --now nfs-server
+```
+`fsid=0` = racine virtuelle NFSv4 ; `fsid=1/2` = identités isolant `rw` (partage) et `ro` (projets) sur un même disque ; `sec=krb5p` = Kerberos + chiffrement (`p` = privacy) ; `exportfs -rav` = recharge tous les exports en verbeux.
+
+### Phase 3 — Client `ubuntu.lab.local` (Ubuntu)
+
+**3.1 FQDN**
+```
+sudo hostnamectl set-hostname ubuntu.lab.local
+hostname -f
+```
+
+**3.2 Installer client Kerberos + NFS (famille Debian/Ubuntu)**
+```
+sudo apt update
+sudo DEBIAN_FRONTEND=noninteractive apt install -y krb5-user nfs-common
+```
+`krb5-user` ≈ `krb5-workstation` ; `nfs-common` ≈ partie cliente de `nfs-utils` (`mount.nfs4`, `rpc.gssd`) ; `DEBIAN_FRONTEND=noninteractive` évite les fenêtres interactives.
+
+**3.3 `/etc/krb5.conf` sur Ubuntu**
+```
+sudo cp /etc/krb5.conf /etc/krb5.conf.bak
+sudo tee /etc/krb5.conf << 'EOF'
+[libdefaults]
+    default_realm = LAB.LOCAL
+    dns_lookup_realm = false
+    dns_lookup_kdc = false
+    ticket_lifetime = 24h
+    renew_lifetime = 7d
+    forwardable = true
+
+[realms]
+    LAB.LOCAL = {
+        kdc = rhel.lab.local
+        admin_server = rhel.lab.local
+    }
+
+[domain_realm]
+    .lab.local = LAB.LOCAL
+    lab.local = LAB.LOCAL
+EOF
+```
+
+**3.4 Clés machine du client (`host/` ET `nfs/`)** — via `kadmin` distant (mot de passe de `admin/admin`)
+```
+sudo kadmin -p admin/admin -q "addprinc -randkey host/ubuntu.lab.local"
+sudo kadmin -p admin/admin -q "addprinc -randkey nfs/ubuntu.lab.local"
+sudo kadmin -p admin/admin -q "ktadd -k /etc/krb5.keytab host/ubuntu.lab.local nfs/ubuntu.lab.local"
+sudo chmod 600 /etc/krb5.keytab
+```
+`host/` + `nfs/` permettent à `rpc.gssd` de négocier le montage Kerberos au boot sans mot de passe humain (le `nfs/` est le fallback si un montage échoue en `access denied`).
+
+**3.5 Monter en `sec=krb5p` + rendre permanent (`/etc/fstab`)**
+```
+sudo systemctl restart nfs-client.target
+sudo mkdir -p /mnt/nfs-partage /mnt/nfs-projets
+
+sudo mount -t nfs4 -o sec=krb5p rhel.lab.local:/partage /mnt/nfs-partage
+sudo mount -t nfs4 -o sec=krb5p rhel.lab.local:/projets /mnt/nfs-projets
+mount | grep nfs4
+```
+```
+sudo tee -a /etc/fstab << 'EOF'
+rhel.lab.local:/partage /mnt/nfs-partage nfs4 sec=krb5p,_netdev,nofail 0 0
+rhel.lab.local:/projets /mnt/nfs-projets nfs4 sec=krb5p,_netdev,nofail 0 0
+EOF
+sudo systemctl daemon-reload
+```
+`_netdev` = attendre le réseau avant de monter ; `nofail` = ne bloque pas le boot si le serveur est éteint.
+
+### Phase 4 — Validation de bout en bout (utilisateur `aya`)
+
+1) Sur le KDC, créer le compte Kerberos d'`aya` :
+```
+sudo kadmin.local -q "addprinc aya"
+```
+(ou `sudo kadmin -p admin/admin -q "addprinc aya"` si KDC 3ᵉ machine)
+
+2) Sur le client, prouver le blocage sans ticket puis l'accès après `kinit` :
+```
+sudo su - aya
+klist                        # aucun ticket
+ls /mnt/nfs-partage          # -> Permission refusée (bloqué par Kerberos)
+
+kinit aya                    # mot de passe Kerberos d'aya
+klist                        # -> krbtgt/LAB.LOCAL@LAB.LOCAL
+ls -la /mnt/nfs-partage      # -> accès accordé et chiffré
+```
+> C'est la preuve : en `sec=krb5p`, **sans ticket valide = aucun accès** (impossible de forger un UID comme en `sec=sys`), et tout le trafic est **chiffré**.
+
+---
+
+<!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
+
+## Ressources
+
+Documentations officielles des sujets OS/Linux de ce fichier (plus le guide de Stéphane Robert,
+signalé à part). URL vérifiées lors de la rédaction de chaque section.
+
+### Install non interactive (autoinstall / preseed / Kickstart / cloud-init)
+- Ubuntu autoinstall — référence — https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html
+- Debian preseed — guide officiel — https://www.debian.org/releases/stable/amd64/apb.en.html
+- Kickstart (RHEL) — documentation Red Hat — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/automatically_installing_rhel/index
+- cloud-init — documentation — https://cloudinit.readthedocs.io/
+
+### Vagrant
+- Vagrant — documentation officielle — https://developer.hashicorp.com/vagrant/docs
+- Vagrant — introduction / premiers pas — https://developer.hashicorp.com/vagrant/tutorials/getting-started
+- Vagrant Cloud (catalogue de boxes) — https://portal.cloud.hashicorp.com/vagrant/discover
+
+### Clé USB bootable
+- Rufus (graveur d'ISO, Windows) — https://rufus.ie/
+- Debian — préparer une clé USB d'installation — https://www.debian.org/releases/stable/amd64/ch04s03.en.html
+
+### RHEL & rebuilds (AlmaLinux, Rocky)
+- AlmaLinux — site officiel — https://almalinux.org/
+- Rocky Linux — site officiel — https://rockylinux.org/
+- Red Hat — à propos de RHEL — https://www.redhat.com/en/technologies/linux-platforms/enterprise-linux
+
+### Systèmes de fichiers
+- Choisir un système de fichiers (Stéphane Robert) — https://www.stephane-robert.info/docs/admin-serveurs/linux/stockage/choisir-systeme-fichiers/
+- Docker — storage drivers (overlay2) — https://docs.docker.com/engine/storage/drivers/overlayfs-driver/
+- OverlayFS — doc noyau Linux — https://docs.kernel.org/filesystems/overlayfs.html
+- Btrfs — documentation — https://btrfs.readthedocs.io/
+- OpenZFS — https://openzfs.github.io/openzfs-docs/
+
+### Partitionnement & LVM
+- LVM — documentation Red Hat (gestion du stockage) — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_and_managing_logical_volumes/index
+- Debian — partitionnement de l'installateur — https://www.debian.org/releases/stable/amd64/apcs04.en.html
+- Ubuntu — autoinstall (installation automatisée) — https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html
+- cloud-init — documentation officielle — https://cloudinit.readthedocs.io/
+
+### Pare-feu (ufw / firewalld)
+- ufw (manuel Ubuntu) — https://manpages.ubuntu.com/manpages/noble/en/man8/ufw.8.html
+- UFW — doc communautaire Ubuntu — https://help.ubuntu.com/community/UFW
+- firewalld (équivalent Red Hat) — https://firewalld.org/documentation/
+
+### systemd, utilisateurs & permissions
+- systemctl (manuel) — https://www.freedesktop.org/software/systemd/man/latest/systemctl.html
+- journalctl (manuel) — https://www.freedesktop.org/software/systemd/man/latest/journalctl.html
+- systemd.service (unités de service) — https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html
+- useradd (manuel) — https://man7.org/linux/man-pages/man8/useradd.8.html
+- usermod (manuel) — https://man7.org/linux/man-pages/man8/usermod.8.html
+- Docker : le groupe docker = accès root (post-install) — https://docs.docker.com/engine/install/linux-postinstall/
+- Activer systemd dans WSL — https://learn.microsoft.com/windows/wsl/systemd
+
+### NFS (exports, idmapd, Swarm/K8s)
+- Guide suivi — NFS (Stéphane Robert, non officiel) — https://www.stephane-robert.info/docs/services/stockage/nfs/
+- `exports(5)` (options `rw`/`ro`, `root_squash`, `subtree_check`, `fsid`, `crossmnt`) — https://man7.org/linux/man-pages/man5/exports.5.html
+- `exportfs(8)` (`-r`, `-a`, `-v`) — https://man7.org/linux/man-pages/man8/exportfs.8.html
+- `nfs(5)` (options de montage client, `nfsvers`) — https://man7.org/linux/man-pages/man5/nfs.5.html
+- `idmapd.conf(5)` (`Domain`, `Nobody-User/Group`) — https://man7.org/linux/man-pages/man5/idmapd.conf.5.html
+- `nfsidmap(8)` (lire le domaine NFSv4 effectif) — https://man7.org/linux/man-pages/man8/nfsidmap.8.html
+- Red Hat — déployer NFS — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_and_managing_networking/deploying-an-nfs-server_configuring-and-managing-networking
+- `docker volume create` (options NFS) — https://docs.docker.com/reference/cli/docker/volume/create/
+- Kubernetes — volume NFS — https://kubernetes.io/docs/concepts/storage/volumes/#nfs
+- Kubernetes CSI NFS driver — https://github.com/kubernetes-csi/csi-driver-nfs
+- Azure Files — https://learn.microsoft.com/azure/storage/files/storage-files-introduction
+
+### Kerberos (KDC, principals, keytab, NFS sec=krb5p)
+- MIT Kerberos — Installing the KDC (krb5.conf, kdc.conf, `kdb5_util create -s`, `kadmin.local`, `ktadd`) — https://web.mit.edu/kerberos/krb5-latest/doc/admin/install_kdc.html
+- MIT Kerberos — krb5.conf — https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/krb5_conf.html
+- MIT Kerberos — kdc.conf — https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/kdc_conf.html
+- MIT Kerberos — kadm5.acl (syntaxe ACL) — https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/kadm5_acl.html
+- Ubuntu Server — Install a Kerberos server — https://ubuntu.com/server/docs/how-to/kerberos/install-a-kerberos-server/
+- Ubuntu Server — NFS + Kerberos (client, `host/`/`nfs/`, `sec=krb5p`, `rpc-gssd`) — https://ubuntu.com/server/docs/how-to/networking/install-nfs/
+- Red Hat RHEL 10 — Deploying an NFS server — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/configuring_and_using_network_file_services/deploying-an-nfs-server
+- Red Hat RHEL 10 — Securing the NFS service — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/securing_networks/securing-the-nfs-service
+- `nfs.conf(5)` / tuning — options de montage (`rsize`, `wsize`, `nconnect`) — https://man7.org/linux/man-pages/man5/nfs.5.html
+- `dd(1)` — https://man7.org/linux/man-pages/man1/dd.1.html
+- `null(4)` / `zero` (fichiers spéciaux `/dev/null`, `/dev/zero`) — https://man7.org/linux/man-pages/man4/null.4.html
+- `sysctl` réseau noyau (`net.core.rmem_max`, `wmem_max`) — https://docs.kernel.org/admin-guide/sysctl/net.html
+
+### Encodage & représentation des données
+- ASCII (norme, table 7 bits) — https://www.rfc-editor.org/rfc/rfc20
+- UTF-8 (RFC 3629) — https://www.rfc-editor.org/rfc/rfc3629
+- Unicode (consortium) — https://home.unicode.org/
+- Codage de Huffman / compression (gzip, RFC 1951 DEFLATE) — https://www.rfc-editor.org/rfc/rfc1951
