@@ -34,6 +34,7 @@ Les sujets **Docker/conteneurs, CI/CD, cloud et transversaux** restent dans [`De
 18. `dd` : copie d'octets bas niveau (bench, images disque)
 19. Bits, octets & caractères : encodage et compression
 20. NFS + Kerberos (`sec=krb5p`) de bout en bout : AlmaLinux (KDC+serveur) ↔ Ubuntu (client)
+21. Samba (SMB3 durci & chiffré) : serveur AlmaLinux ↔ client Ubuntu
 
 ---
 
@@ -1275,6 +1276,148 @@ ls -la /mnt/nfs-partage      # -> accès accordé et chiffré
 
 ---
 
+## 21. Samba (SMB3 durci & chiffré) de bout en bout : serveur AlmaLinux ↔ client Ubuntu
+
+2026-12-06 — Déploiement d'un partage de fichiers **Samba (SMB 3.1.1, chiffré et durci)** entre un **serveur AlmaLinux/RHEL** (`<IP_SERVEUR>`) et un **client Ubuntu** (`<IP_CLIENT>`), avec montage persistant côté client. **Pourquoi** : SMB est le protocole de partage universel (Windows/macOS/Linux) ; l'objectif est un partage sécurisé (chiffrement + signature + anti-null-session) et un montage qui survit au reboot.
+
+> Valeurs réelles remplacées par des placeholders (`<IP_SERVEUR>`, `<IP_CLIENT>`, `<MOT_DE_PASSE_SAMBA>`) : adapter à ton réseau.
+
+### 21.1 Positionnement : SMB, CIFS, Samba
+- **SMB (Server Message Block)** : protocole de partage de fichiers/imprimantes sur réseau local, port **TCP 445** (le port 139 = ancien transport NetBIOS).
+- **CIFS = SMB1** : ancien nom (Microsoft, 1996) d'un dialecte obsolète et vulnérable (EternalBlue/WannaCry) — à désactiver partout. Sous Linux, l'option de montage `-t cifs` utilise bien les dialectes modernes SMB2/SMB3.
+- **Samba** : implémentation open source de SMB pour Linux/Unix.
+
+| Critère | Samba (SMB3) | NFSv4 | iSCSI |
+|---|---|---|---|
+| Type de partage | Dossiers/fichiers (droits SMB) | Dossiers/fichiers (POSIX natif) | Disque bloc brut (`/dev/sdX` à formater) |
+| Compatibilité | Universelle (Windows/macOS/Linux) | Linux/Unix (Windows complexe) | Linux, Windows, hyperviseurs |
+| Chiffrement | Natif/simple en SMB3 (`smb encrypt = required`) | Kerberos (`sec=krb5p`) | SAN dédié + auth CHAP |
+| Usage idéal | Partages mixtes, NAS, lecteurs réseau | Linux↔Linux, RWX Kubernetes | BDD, disques de VM |
+
+(voir aussi section 17 pour NFS, section 20 pour NFS + Kerberos)
+
+### 21.2 Serveur AlmaLinux — installation du paquet serveur
+```
+sudo dnf install -y samba
+```
+- `samba` : installe le démon serveur `smbd` et entraîne `samba-common-tools` (fournit `smbpasswd`, `testparm`).
+> Piège rencontré : au départ seul `samba-client` était présent → `smbclient` répondait par son aide, car (1) le paquet **serveur** `samba` manquait et (2) la commande n'avait **pas de cible**. `smbclient` est un **client** ; le serveur, c'est le paquet `samba`.
+
+### 21.3 Répertoire partagé + contexte SELinux
+Sous RHEL/AlmaLinux, SELinux est **Enforcing** par défaut et bloque `smbd` sur tout dossier ne portant pas l'étiquette `samba_share_t` :
+```
+sudo mkdir -p /srv/samba/partage
+sudo chown -R lahigic:lahigic /srv/samba/partage
+sudo chmod 2775 /srv/samba/partage
+
+sudo semanage fcontext -a -t samba_share_t "/srv/samba/partage(/.*)?"
+sudo restorecon -Rv /srv/samba/partage
+```
+- `chmod 2775` : le bit **SGID (2)** force tout nouveau fichier/dossier à hériter du groupe propriétaire.
+- `semanage fcontext -a -t samba_share_t "...(/.*)?"` : inscrit **de façon permanente** dans la politique SELinux que le dossier et tout son contenu (`(/.*)?`) portent le type `samba_share_t`.
+- `restorecon -Rv` : applique ce contexte sur le disque, récursivement (`-R`) et avec affichage (`-v`).
+
+### 21.4 Durcir `[global]` et déclarer `[partage]`
+Conserver le fichier d'origine, insérer les directives de sécurité sous `[global]`, puis ajouter le partage à la fin :
+```
+sudo cp /etc/samba/smb.conf /etc/samba/smb.conf.bak
+
+sudo sed -i '/^\[global\]/a \        server min protocol = SMB3\n        smb encrypt = required\n        server signing = mandatory\n        restrict anonymous = 2' /etc/samba/smb.conf
+
+sudo tee -a /etc/samba/smb.conf << 'EOF'
+
+[partage]
+        comment = Partage SMB3 durci
+        path = /srv/samba/partage
+        valid users = lahigic
+        read only = no
+        browsable = yes
+        create mask = 0664
+        directory mask = 0775
+EOF
+
+testparm -s
+```
+- `server min protocol = SMB3` : dans Samba, SMB3 = alias de **SMB 3.1.1** → bloque SMB1 (EternalBlue), SMB2 et SMB 3.0.0.
+- `smb encrypt = required` : impose le **chiffrement AES** de tout le trafic réseau.
+- `server signing = mandatory` : signature cryptographique obligatoire des paquets (protège contre le relais NTLM).
+- `restrict anonymous = 2` : désactive les **null sessions** (pas d'énumération des partages/utilisateurs sans mot de passe).
+- `valid users = lahigic` : **liste blanche** au niveau du partage (un autre compte Samba valide est rejeté s'il n'est pas listé).
+- `create mask = 0664` / `directory mask = 0775` : permissions POSIX maximales des fichiers/dossiers créés via SMB.
+- `testparm -s` : contrôle la syntaxe de `smb.conf`.
+
+### 21.5 Compte Samba, service `smb`, pare-feu
+Samba utilise sa **propre base d'identifiants (tdbsam)**, indépendante du mot de passe Linux :
+```
+sudo smbpasswd -a lahigic
+sudo smbpasswd -e lahigic
+sudo systemctl enable --now smb
+
+sudo firewall-cmd --zone=internal --permanent --add-service=samba
+sudo firewall-cmd --reload
+sudo firewall-cmd --zone=internal --list-services
+```
+- `smbpasswd -a lahigic` : crée le compte Samba et définit son mot de passe SMB. `-e` : s'assure qu'il est **activé**.
+- `firewall-cmd --zone=internal --add-service=samba` : ouvre TCP 445 **uniquement** sur l'interface interne (ne **jamais** exposer TCP 445 sur Internet).
+
+### 21.6 Client Ubuntu — paquets + audit du durcissement
+```
+sudo apt update
+sudo apt install -y cifs-utils smbclient nmap
+```
+- `cifs-utils` : fournit `/sbin/mount.cifs` (le noyau monte le partage dans l'arborescence).
+- `smbclient` : client interactif pour tester la connexion et lister les partages.
+
+```
+smbclient -L //<IP_SERVEUR> -N                       # accès anonyme (null session) -> doit ÉCHOUER
+smbclient -L //<IP_SERVEUR> -U lahigic               # authentifié -> doit lister "partage"
+nmap -p 445 --script smb-protocols <IP_SERVEUR>      # doit confirmer uniquement 3.1.1
+```
+
+### 21.7 Fichier d'identifiants protégé (0600) + montage manuel
+Pour ne pas exposer le mot de passe en clair dans `/etc/fstab` (lisible par tous) :
+```
+sudo mkdir -p /etc/samba
+printf "username=lahigic\npassword=<MOT_DE_PASSE_SAMBA>\n" | sudo tee /etc/samba/credentials-alma > /dev/null
+sudo chmod 600 /etc/samba/credentials-alma
+```
+- `printf ... > /dev/null` : écrit les deux lignes proprement, sans afficher le mot de passe à l'écran.
+- `chmod 600` : lecture/écriture réservées à root.
+
+Montage manuel (laisser la **négociation automatique** choisir le dialecte) :
+```
+sudo mkdir -p /mnt/smb-partage
+sudo mount -t cifs //<IP_SERVEUR>/partage /mnt/smb-partage -o credentials=/etc/samba/credentials-alma,uid=$(id -u),gid=$(id -g)
+
+mount | grep cifs                          # vérifier le dialecte négocié (vers=3.1.1)
+echo "Test SMB 3.1.1 chiffré" > /mnt/smb-partage/test.txt
+cat /mnt/smb-partage/test.txt
+```
+> Piège : ne **pas** forcer `-o vers=3.0`. `server min protocol = SMB3` exige **3.1.1**, alors que `vers=3.0` réclame l'ancien **3.0.0** → échec `Operation not supported`. Sans option `vers=`, la négociation sélectionne directement 3.1.1.
+- `uid=$(id -u),gid=$(id -g)` : mappe les fichiers distants sur ton utilisateur Ubuntu courant → écriture directe sans `sudo`.
+
+### 21.8 Montage persistant (`/etc/fstab`) + test à chaud
+```
+echo "//<IP_SERVEUR>/partage /mnt/smb-partage cifs credentials=/etc/samba/credentials-alma,uid=1000,gid=1000,_netdev,nofail 0 0" | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload
+
+sudo umount /mnt/smb-partage
+sudo mount -a
+ls -la /mnt/smb-partage/
+```
+- `_netdev` : systemd attend l'initialisation du réseau avant de monter.
+- `nofail` : ne bloque pas le démarrage de la machine si le serveur Samba est éteint.
+- `sudo mount -a` : relit `/etc/fstab` et monte les entrées non montées (prouve que la ligne survivra au reboot).
+
+### 21.9 Journal des erreurs rencontrées
+| Erreur | Cause réelle | Solution appliquée |
+|---|---|---|
+| `smbclient -U lahigic` affiche l'aide (`Utilisation : smbclient...`) | Paquet **serveur** `samba` pas installé (seulement `samba-client`) **et** cible `//<IP_SERVEUR>/partage` manquante dans la commande | `sudo dnf install -y samba` côté serveur, puis appel complet `smbclient //<IP_SERVEUR>/partage -U lahigic` |
+| `mount.cifs: bad UNC (/<IP_SERVEUR>/partage)` | Un seul `/` au début au lieu de `//` (syntaxe UNC obligatoire) | Corriger en `//<IP_SERVEUR>/partage` |
+| `mount error(13): Permission denied` | Mot de passe dans `/etc/samba/credentials-alma` ≠ vrai mot de passe `smbpasswd` (alors que `smbclient` marchait en le tapant) | Mettre le vrai mot de passe Samba dans `credentials-alma` |
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
@@ -1341,6 +1484,16 @@ signalé à part). URL vérifiées lors de la rédaction de chaque section.
 - Kubernetes — volume NFS — https://kubernetes.io/docs/concepts/storage/volumes/#nfs
 - Kubernetes CSI NFS driver — https://github.com/kubernetes-csi/csi-driver-nfs
 - Azure Files — https://learn.microsoft.com/azure/storage/files/storage-files-introduction
+
+### Samba (SMB3, partage de fichiers)
+- Samba — documentation officielle (wiki) — https://wiki.samba.org/index.php/Main_Page
+- `smb.conf(5)` (`server min protocol`, `smb encrypt`, `server signing`, `restrict anonymous`, `valid users`) — https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html
+- `smbpasswd(8)` (base tdbsam, `-a`/`-e`) — https://www.samba.org/samba/docs/current/man-html/smbpasswd.8.html
+- `smbclient(1)` (client, `-L`, `-U`, `-N`) — https://www.samba.org/samba/docs/current/man-html/smbclient.1.html
+- `testparm(1)` (valider `smb.conf`) — https://www.samba.org/samba/docs/current/man-html/testparm.1.html
+- `mount.cifs(8)` (montage client, `vers=`, `credentials=`) — https://man7.org/linux/man-pages/man8/mount.cifs.8.html
+- Red Hat — Network File Services (Samba) — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_and_using_network_file_services/index
+- Ubuntu Server — Samba file server — https://ubuntu.com/server/docs/samba-file-server
 
 ### Kerberos (KDC, principals, keytab, NFS sec=krb5p)
 - MIT Kerberos — Installing the KDC (krb5.conf, kdc.conf, `kdb5_util create -s`, `kadmin.local`, `ktadd`) — https://web.mit.edu/kerberos/krb5-latest/doc/admin/install_kdc.html
