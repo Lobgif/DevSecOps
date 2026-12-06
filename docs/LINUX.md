@@ -35,6 +35,7 @@ Les sujets **Docker/conteneurs, CI/CD, cloud et transversaux** restent dans [`De
 19. Bits, octets & caractères : encodage et compression
 20. NFS + Kerberos (`sec=krb5p`) de bout en bout : AlmaLinux (KDC+serveur) ↔ Ubuntu (client)
 21. Samba (SMB3 durci & chiffré) : serveur AlmaLinux ↔ client Ubuntu
+22. iSCSI : stockage bloc distant (target LIO + initiator open-iscsi, CHAP)
 
 ---
 
@@ -1418,6 +1419,238 @@ ls -la /mnt/smb-partage/
 
 ---
 
+## 22. iSCSI : stockage bloc distant (target LIO + initiator open-iscsi, CHAP)
+
+2026-12-06 — Mise en place d'un **stockage bloc distant iSCSI** entre un **target** (serveur, `<IP_TARGET>`) et un **initiator** (client Ubuntu, `<IP_INITIATOR>`), avec deux LUN (un `block` sur partition, un `fileio` sur fichier image), authentification **CHAP** et montage persistant. **Pourquoi** : contrairement à NFS/Samba qui partagent des **fichiers**, iSCSI présente un **disque brut** au client (il voit un vrai `/dev/sdX`, le formate et le monte comme un disque local) — c'est le modèle pour bases de données, VM et stockage bloc dédié à **un seul** serveur.
+
+> Valeurs réelles remplacées par des placeholders (`<IP_TARGET>`, `<IP_INITIATOR>`, `<CHAP_PASSWORD>`, `<CHAP_PASSWORD_MUTUEL>`). Les IQN (`iqn.2026-03.lab.storage:…`) sont des exemples de lab : adapter.
+
+### 22.1 Qu'est-ce qu'iSCSI + vocabulaire
+**iSCSI** (Internet Small Computer Systems Interface) transporte les commandes **SCSI** (le langage des disques) à travers un réseau **TCP/IP** standard, port **3260/tcp**. Il transforme un serveur Linux en baie de stockage (SAN) sans matériel spécialisé.
+
+| Critère | iSCSI | NFS (section 17) |
+|---|---|---|
+| Type de partage | **Bloc** (disque brut) | **Fichiers** (répertoire) |
+| Ce que voit le client | `/dev/sdX`, un disque | `/mnt/...`, un dossier |
+| Filesystem | **Choisi par le client** (ext4, xfs…) | Géré par le serveur |
+| Multi-client | **1 seul** client par LUN (sauf FS clusterisé) | Plusieurs simultanés |
+| Performance | Excellente (proche du disque local) | Bonne |
+| Port | 3260/tcp | 2049/tcp |
+| Cas d'usage | BDD, VM, stockage bloc | Partages de fichiers, homes, configs |
+
+Vocabulaire indispensable :
+- **Target** : le serveur qui expose les disques. **Initiator** : le client qui s'y connecte.
+- **IQN** (iSCSI Qualified Name) : identifiant unique, format `iqn.AAAA-MM.domaine.inversé:identifiant`.
+- **TPG** (Target Portal Group) : point d'accès réseau (IP:port).
+- **LUN** (Logical Unit Number) : un disque exposé dans un TPG.
+- **Backstore** : le stockage physique derrière un LUN (partition, fichier, volume LVM).
+- **ACL** : contrôle **quel initiator** accède au target (basé sur son IQN).
+- **CHAP** : authentification par identifiant/mot de passe.
+- **Portal** : couple IP:port d'écoute du target (défaut `0.0.0.0:3260`).
+
+Architecture du lab (le target expose 2 LUN de natures différentes pour comparer `block` et `fileio`) :
+```
+┌──────────────────────────┐        TCP/3260        ┌──────────────────────────┐
+│   Target iSCSI            │◄──────────────────────►│   Initiator iSCSI         │
+│   targetcli-fb (LIO)      │                         │   open-iscsi              │
+│   /dev/vdb1 (block)       │ ──── LUN 0 ────►       │   /dev/sda → /mnt/iscsi   │
+│   fichier .img (fileio)   │ ──── LUN 1 ────►       │   /dev/sdb → /mnt/file    │
+│   IP: <IP_TARGET>         │                         │   IP: <IP_INITIATOR>      │
+└──────────────────────────┘                         └──────────────────────────┘
+```
+
+### 22.2 Target — installer targetcli et activer le service
+On utilise **LIO** (Linux-IO Target), la cible iSCSI **intégrée au noyau**, pilotée par `targetcli`.
+```
+sudo apt update
+sudo apt install targetcli-fb
+sudo systemctl enable rtslib-fb-targetctl
+```
+- `targetcli-fb` (« free branch ») : version maintenue, fournit le shell interactif `targetcli` (backstores, targets, ACL).
+- `systemctl enable rtslib-fb-targetctl` : recharge la config iSCSI **au démarrage** (sinon la cible disparaît au reboot).
+
+### 22.3 Préparer le stockage (2 backstores)
+Un **backstore** est le support derrière un LUN. Les deux plus courants : `block` (partition/disque/LVM, perf excellente, prod) et `fileio` (fichier image, pratique pour tests).
+```
+# Backstore block : partitionner le disque supplémentaire
+sudo parted /dev/vdb mklabel gpt
+sudo parted /dev/vdb mkpart iscsi-lun1 ext4 0% 50%
+sudo parted /dev/vdb mkpart iscsi-lun2 ext4 50% 100%
+
+# Backstore fileio : créer un fichier image de 1 Go
+sudo mkdir -p /srv/iscsi
+sudo dd if=/dev/zero of=/srv/iscsi/lun-file.img bs=1M count=1024
+```
+- `parted mklabel gpt` : crée une table de partitions GPT. `mkpart` : deux partitions (le type `ext4` ici n'est qu'une étiquette ; le vrai formatage se fera **côté client**, car iSCSI expose du bloc brut).
+- `dd ... /dev/zero ... bs=1M count=1024` : alloue un fichier de 1024×1 Mo = 1 Go (voir `dd`, section 18).
+
+### 22.4 Configurer avec `targetcli` (shell interactif)
+```
+sudo targetcli
+```
+1) **Backstores** — déclarer les supports physiques :
+```
+/> cd /backstores/block
+/backstores/block> create lun-data /dev/vdb1
+/backstores/block> cd /backstores/fileio
+/backstores/fileio> create lun-file /srv/iscsi/lun-file.img
+```
+2) **Target iSCSI** — créer l'identité du serveur (un TPG `tpg1` est créé automatiquement) :
+```
+/> cd /iscsi
+/iscsi> create iqn.2026-03.lab.storage:target01
+```
+3) **ACL** — autoriser un initiator précis (par son IQN) :
+```
+/> cd /iscsi/iqn.2026-03.lab.storage:target01/tpg1/acls
+/iscsi/.../acls> create iqn.2026-03.lab.storage:client01
+```
+4) **LUNs** — mapper les backstores au target (numérotés LUN 0, 1… et mappés aux ACL existantes) :
+```
+/> cd /iscsi/iqn.2026-03.lab.storage:target01/tpg1/luns
+/iscsi/.../luns> create /backstores/block/lun-data
+/iscsi/.../luns> create /backstores/fileio/lun-file
+```
+5) **Vérifier et sauvegarder** :
+```
+/> ls /
+/> saveconfig
+/> exit
+```
+- `saveconfig` : écrit la config dans `/etc/rtslib-fb-target/saveconfig.json` (rechargée au boot par `rtslib-fb-targetctl`). **À sauvegarder** pour la reprise après incident.
+
+Vérifier que le target écoute bien sur 3260 :
+```
+sudo ss -tlnp | grep 3260
+# LISTEN 0 256 0.0.0.0:3260 0.0.0.0:*
+```
+> La ligne ne montre **aucun processus**, même avec `-p` : la cible LIO écoute **depuis le noyau**, pas depuis `targetcli` (qui n'est qu'un outil de config et se ferme à la fin de la session).
+
+### 22.5 Initiator (client) — install, IQN, discovery, login
+```
+sudo apt update
+sudo apt install open-iscsi lsscsi
+```
+- `open-iscsi` : les outils client (`iscsiadm`, démon `iscsid`). `lsscsi` : lister les périphériques SCSI détectés (optionnel mais pratique).
+
+Définir l'IQN du client — **il doit correspondre exactement à l'ACL** déclarée sur le target :
+```
+echo "InitiatorName=iqn.2026-03.lab.storage:client01" | sudo tee /etc/iscsi/initiatorname.iscsi
+sudo systemctl restart iscsid
+```
+> Piège : si l'IQN de l'initiator ne correspond à **aucune ACL**, la connexion est refusée avec un message trompeur (`iSCSI login failed due to authorization failure`) qui ne nomme pas la vraie cause.
+
+Découvrir puis se connecter :
+```
+# Discovery : lister ce que le target expose
+sudo iscsiadm -m discovery -t sendtargets -p <IP_TARGET>
+#  <IP_TARGET>:3260,1 iqn.2026-03.lab.storage:target01
+
+# Login : ouvrir la session
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> --login
+
+# Vérifier la session active
+sudo iscsiadm -m session -o show
+```
+- `-m discovery -t sendtargets -p <IP>` : interroge le portail et mémorise localement les targets trouvés.
+- `-m node -T <IQN> -p <IP> --login` : établit la session (le disque apparaît alors côté client).
+
+Vérifier les disques apparus (fabricant `LIO-ORG` = ils viennent bien du target LIO) :
+```
+lsscsi
+# [6:0:0:0] disk LIO-ORG lun-data 4.0 /dev/sda
+# [6:0:0:1] disk LIO-ORG lun-file 4.0 /dev/sdb
+lsblk /dev/sda /dev/sdb
+```
+
+### 22.6 Formater, monter, benchmark
+Les LUN sont des **disques bruts** : c'est le **client** qui choisit le filesystem.
+```
+sudo mkfs.ext4 /dev/sda
+sudo mkfs.ext4 /dev/sdb
+sudo mkdir -p /mnt/iscsi-data /mnt/iscsi-file
+sudo mount /dev/sda /mnt/iscsi-data
+sudo mount /dev/sdb /mnt/iscsi-file
+
+echo "Donnees critiques sur iSCSI block" | sudo tee /mnt/iscsi-data/test.txt
+cat /mnt/iscsi-data/test.txt
+
+# Benchmark (I/O direct, contourne le cache — cf. section 18)
+dd if=/dev/zero of=/mnt/iscsi-data/bench bs=1M count=100 oflag=direct   # écriture
+dd if=/mnt/iscsi-data/bench of=/dev/null bs=1M iflag=direct             # lecture
+```
+> Sur un lab (client et serveur sur le même hôte KVM), iSCSI `block` écrit plus vite que NFS car le client gère **directement** le filesystem, sans la surcharge d'un protocole de fichiers. Les chiffres reflètent surtout la mémoire de l'hôte, pas un vrai réseau.
+
+### 22.7 Persistance : fstab, UUID, reconnexion au boot
+```
+# /etc/fstab — _netdev = attendre le réseau (donc la session iSCSI) avant de monter
+/dev/sda /mnt/iscsi-data ext4 defaults,_netdev 0 0
+/dev/sdb /mnt/iscsi-file ext4 defaults,_netdev 0 0
+```
+> En production, `/dev/sda` peut changer de nom au reboot : monter par **UUID** (`blkid /dev/sda` → `UUID=... /mnt/iscsi-data ext4 defaults,_netdev 0 0`).
+
+Reconnexion automatique de la session au démarrage :
+```
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> -o update -n node.startup -v automatic
+```
+- `node.startup = automatic` : l'initiator rouvre la session iSCSI au boot (sinon le montage `_netdev` échoue faute de disque).
+
+### 22.8 Sécuriser avec CHAP
+Par défaut, tout initiator connaissant l'IQN et l'IP peut se connecter. **CHAP** ajoute une auth par mot de passe (ce n'est **pas** du chiffrement — isoler le trafic sur un VLAN dédié en plus).
+
+**CHAP unidirectionnel** (le target vérifie l'initiator) — côté target :
+```
+sudo targetcli
+/> cd /iscsi/iqn.2026-03.lab.storage:target01/tpg1
+/iscsi/.../tpg1> set attribute authentication=1
+/iscsi/.../tpg1> cd acls/iqn.2026-03.lab.storage:client01
+/iscsi/.../client01> set auth userid=labuser
+/iscsi/.../client01> set auth password=<CHAP_PASSWORD>
+/> saveconfig
+/> exit
+```
+> Mot de passe CHAP de **12 à 16 caractères** (exigé par l'initiateur Microsoft ; plus court = refusé). Éviter les caractères interprétés par le shell (`"`, `'`, `\`, et `!` qui déclenche l'expansion d'historique bash).
+
+Côté initiator — se déconnecter, configurer CHAP, se reconnecter :
+```
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> --logout
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> -o update -n node.session.auth.authmethod -v CHAP
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> -o update -n node.session.auth.username -v labuser
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> -o update -n node.session.auth.password -v <CHAP_PASSWORD>
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> --login
+```
+- `node.session.auth.authmethod = CHAP` active l'auth ; `username`/`password` doivent correspondre au `userid`/`password` du target.
+
+**CHAP mutuel** (le target prouve aussi son identité, anti-usurpation) — côté target :
+```
+/iscsi/.../client01> set auth mutual_userid=target-srv
+/iscsi/.../client01> set auth mutual_password=<CHAP_PASSWORD_MUTUEL>
+```
+Côté initiator :
+```
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> -o update -n node.session.auth.username_in -v target-srv
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> -o update -n node.session.auth.password_in -v <CHAP_PASSWORD_MUTUEL>
+```
+- Les clés en `_in` (`username_in`/`password_in`) = les credentials que **le target** doit fournir au client.
+
+### 22.9 Gérer les sessions
+```
+sudo iscsiadm -m session -o show                     # lister les sessions ouvertes
+sudo umount /mnt/iscsi-data /mnt/iscsi-file          # TOUJOURS démonter avant de se déconnecter
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> --logout
+sudo iscsiadm -m node -T iqn.2026-03.lab.storage:target01 -p <IP_TARGET> -o delete   # oublier le target
+sudo targetcli ls /                                  # (côté target) voir la config active
+```
+
+### 22.10 Bonnes pratiques en production
+- **Réseau dédié / VLAN** pour le trafic iSCSI : évite la congestion, réduit la surface d'attaque (CHAP ≠ chiffrement), permet les **jumbo frames** (MTU 9000).
+- **Multipath** (`sudo apt install multipath-tools`) : plusieurs chemins réseau vers le même target → redondance (bascule si un chemin tombe) + agrégation de bande passante.
+- **Dimensionnement** (points de départ à mesurer) : réseau **10 Gbps** min pour les BDD, MTU 9000 si supporté, backstore **block** en prod (fileio pour tests), **CHAP toujours activé**, et sauvegarder régulièrement `/etc/rtslib-fb-target/saveconfig.json`.
+
+(voir aussi section 17 NFS, section 20 NFS + Kerberos, section 21 Samba, section 18 `dd`)
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
@@ -1494,6 +1727,14 @@ signalé à part). URL vérifiées lors de la rédaction de chaque section.
 - `mount.cifs(8)` (montage client, `vers=`, `credentials=`) — https://man7.org/linux/man-pages/man8/mount.cifs.8.html
 - Red Hat — Network File Services (Samba) — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_and_using_network_file_services/index
 - Ubuntu Server — Samba file server — https://ubuntu.com/server/docs/samba-file-server
+
+### iSCSI (stockage bloc distant)
+- Guide suivi — iSCSI (Stéphane Robert, non officiel) — https://www.stephane-robert.info/docs/services/stockage/iscsi/
+- open-iscsi (initiator, `iscsiadm`, `iscsid`) — https://github.com/open-iscsi/open-iscsi
+- targetcli-fb (target LIO, backstores/ACL/LUN) — https://github.com/open-iscsi/targetcli-fb
+- `iscsiadm(8)` (discovery, login, `node.startup`, `node.session.auth.*`) — https://man7.org/linux/man-pages/man8/iscsiadm.8.html
+- `targetcli(8)` — https://man7.org/linux/man-pages/man8/targetcli.8.html
+- Red Hat — Getting started with iSCSI (target & initiator) — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/managing_storage_devices/getting-started-with-iscsi_managing-storage-devices
 
 ### Kerberos (KDC, principals, keytab, NFS sec=krb5p)
 - MIT Kerberos — Installing the KDC (krb5.conf, kdc.conf, `kdb5_util create -s`, `kadmin.local`, `ktadd`) — https://web.mit.edu/kerberos/krb5-latest/doc/admin/install_kdc.html
