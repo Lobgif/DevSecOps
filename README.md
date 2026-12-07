@@ -8,6 +8,19 @@ Système de suivi de position en temps réel — **projet d'apprentissage**.
 
 ---
 
+## Rôle de ce dépôt & dépôts liés
+
+Ce dépôt (`DevSecOps`) contient **deux choses** :
+
+1. **L'app d'apprentissage FleetTrack** (décrite ci-dessous) — suivi géo temps réel, support concret pour pratiquer l'ops.
+2. **Mon journal d'apprentissage transversal**, dans [`docs/`](docs/) :
+   - [`docs/DevSecOps.md`](docs/DevSecOps.md) — conteneurs, Swarm/K8s, CI/CD, supply-chain, cloud, réseau, sujets transversaux.
+   - [`docs/LINUX.md`](docs/LINUX.md) — administration système : systemd, utilisateurs/permissions, pare-feu, stockage (LVM, Btrfs), **NFS / Samba / iSCSI**, Kerberos, SSH, boot, VM.
+
+**Dépôt lié → [`devsecops-portfolio`](https://github.com/Lobgif/devsecops-portfolio)** : mon **portfolio en 10 projets** DevSecOps (Linux → Docker → Ansible → CI/CD → K8s → Terraform → service mesh → Vault → observabilité). Ici = *ce que j'apprends* + l'app FleetTrack ; là-bas = *les projets vitrine* que je construis.
+
+---
+
 ## 1. Pourquoi ce projet
 
 Apprendre **l'ops de bout en bout** (conteneurisation, orchestration Kubernetes, GitOps, observabilité,
