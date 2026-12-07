@@ -282,6 +282,27 @@ systemctl = le **service** ; pgrep/ps = le **processus** réel. Philosophie Unix
 
 > Note : **WSL ne lance pas systemd** par défaut → les services (ssh, cron) n'y tournent pas automatiquement. La pratique systemd se fait sur une **vraie VM** (Debian/Ubuntu).
 
+### 4.6 Durcir les montages : `nodev`, `nosuid`, `noexec`
+
+Options de montage (génériques, tous FS ; dans `/etc/fstab`) qui **retirent des capacités dangereuses** à toute zone **inscriptible par les utilisateurs** (`/tmp`, `/var/tmp`, `/dev/shm`, partages NFS/Samba, médias amovibles). Principe du **moindre privilège** appliqué au stockage.
+
+| Option | Ce qu'elle fait | Risque bloqué |
+|---|---|---|
+| `nosuid` | ignore les bits **SUID/SGID** | escalade via un binaire SUID-root déposé par l'attaquant (il tournerait en root) |
+| `nodev` | interdit les **fichiers de périphérique** | accès au **disque brut** (contourne les permissions) via un device node forgé ; seul `/dev` doit en avoir |
+| `noexec` | interdit d'**exécuter** depuis le volume | lancer un malware déposé dans `/tmp`/uploads |
+
+Exemple combiné pour `/tmp` :
+```
+UUID=...  /tmp  btrfs  defaults,nodev,nosuid,noexec  0 0
+```
+> **Piège `noexec`** : il bloque l'exécution **directe** (`./script`), **pas** l'appel via interpréteur (`bash script.sh`, `python x.py` — l'interpréteur lit le fichier comme une *donnée*). C'est une **couche** de défense, pas une barrière absolue.
+> **Piège prod** : `noexec` sur `/tmp` peut casser certains installeurs/runtimes (`dnf`/`apt`, Java, snap) qui exécutent des scripts depuis `/tmp` → **tester** avant de figer.
+
+Ces options **s'ajoutent** aux permissions Unix (elles ne les remplacent pas) = défense en profondeur. Recommandation **CIS** standard pour `/tmp`, `/var/tmp`, `/dev/shm` et les montages réseau.
+
+> **→ Renvoi projet capstone DevSecOps** : ces montages durcis sont appliqués **automatiquement** par un playbook **Ansible** (phase « durcissement CIS ») de la plateforme portfolio — à présenter comme *« hardening systèmes conforme CIS, en IaC »*. (Projet capstone, doc à venir.)
+
 ---
 
 ## 5. Pare-feu : ufw (Debian/Ubuntu)
@@ -870,6 +891,63 @@ Dossiers spéciaux (hors image) : `/proc`,`/sys` (virtuels, noyau), `/dev` (mini
 | **ZFS** | intégrité, snapshots, pools RAID-Z ; **hors noyau** (licence **CDDL** jugée incompatible GPL → module externe) |
 
 > Deux licences **libres** peuvent être **incompatibles entre elles** (ZFS CDDL vs noyau GPL) → ZFS reste hors du système standard ; Btrfs, lui, est **dans** le noyau.
+
+### 16.6 Btrfs en pratique (lab : pool, snapshots, maintenance)
+
+2026-12-06 — Lab Btrfs sur disques virtuels (`sdb`…`sde`, AlmaLinux). Création d'un **pool multi-device RAID1**, montage, intégrité, snapshots, maintenance.
+
+**Créer un pool + profils de redondance**
+```
+sudo mkfs.btrfs -L pool_btrfs -d raid1 -m raid1 -f /dev/sdb1 /dev/sdb2
+sudo btrfs filesystem show /dev/sdb1
+```
+- `-d` = profil **données**, `-m` = profil **métadonnées**, `-L` = label, `-f` = **forcer** (écraser un FS existant).
+- Profils **par défaut** : **1 seul** device → données `single`, métadonnées **`DUP`** ; **plusieurs** devices → métadonnées `raid1`. `RAID1` exige **≥ 2 devices** (sinon `have 1 device but 2 required`).
+- ⚠️ **RAID1 sur 2 partitions du même disque (sdb1+sdb2) = aucune redondance réelle** (si `sdb` meurt, tout est perdu). Le vrai RAID1 se fait sur **disques physiques différents** (`/dev/sdc /dev/sdd`). RAID **5/6 Btrfs = instable (write hole)**, à éviter.
+
+**Monter + lire l'état (le piège `show` vs `df`/`usage`)**
+```
+sudo mkdir -p /mnt/pool_btrfs
+sudo mount /dev/sdb1 /mnt/pool_btrfs          # multi-device : monter N'IMPORTE QUEL device, Btrfs trouve les autres
+sudo btrfs filesystem usage /mnt/pool_btrfs   # espace RÉEL (brut vs utilisable)
+```
+> `btrfs filesystem show /dev/sdX` lit le **périphérique** (marche démonté). `btrfs filesystem df`/`usage` interrogent le **FS monté** → il faut un **point de montage**, pas un `/dev/...` (sinon `not a directory`). Sur Btrfs, `usage` est plus fiable que le `df` classique.
+
+**Options de montage utiles (fstab)**
+```
+UUID=<uuid>  /mnt/pool_btrfs  btrfs  defaults,compress=zstd,noatime  0 0
+```
+- `compress=zstd` : compression transparente (uniquement sur les **nouvelles** écritures). `noatime` : perf.
+- SSD : `discard=async` (TRIM en ligne) **ou** `fstrim.timer` (périodique, souvent préférable) — **l'un ou l'autre**, pas les deux. `ssd` n'active **pas** le TRIM (Btrfs auto-détecte).
+- `0 0` : pas de `dump`, **pas de fsck au boot** (Btrfs n'a pas de fsck classique ; intégrité par **checksums** `crc32c` + `scrub`). Même logique que XFS (`pass=0`).
+- BDD / images de VM : désactiver le CoW sur un **dossier** pour éviter la fragmentation → `sudo chattr +C /mnt/pool_btrfs/vm` (dossier vide ; contrepartie : plus de checksums ni compression dessus).
+
+**Sous-volumes + snapshots + sauvegarde incrémentale**
+```
+sudo btrfs subvolume create /mnt/pool_btrfs/@data
+sudo btrfs subvolume snapshot -r /mnt/pool_btrfs/@data /mnt/pool_btrfs/@data_snap   # -r = lecture seule (requis pour send)
+sudo btrfs subvolume list /mnt/pool_btrfs
+sudo btrfs send /mnt/pool_btrfs/@data_snap | sudo btrfs receive /mnt/backup        # sauvegarde complète
+sudo btrfs send -p <snap_parent> <snap_nouveau> | sudo btrfs receive /mnt/backup   # -p = incrémental (diff only)
+```
+- `-r` obligatoire pour `send` (sinon `subvolume is not read-only`). `-p` n'envoie que la **différence** = vraie stratégie de backup.
+
+**Intégrité & maintenance**
+```
+sudo btrfs scrub start /mnt/pool_btrfs        # relit tout, vérifie les checksums, RÉPARE depuis la copie saine (RAID1)
+sudo btrfs scrub status /mnt/pool_btrfs
+sudo btrfs device stats /mnt/pool_btrfs       # compteurs d'erreurs PAR disque (write/read/checksum)
+```
+- `device stats` : des compteurs qui **montent d'un contrôle à l'autre** = **disque à remplacer avant la panne**.
+- **Scrub planifié mensuel** (attrape la corruption silencieuse) — cron : `0 3 1 * * root btrfs scrub start /mnt/pool_btrfs`, ou mieux un **timer systemd** (journalisation intégrée, cf. §3). Toujours vérifier avec `scrub status` après coup.
+
+**Le piège `ENOSPC`** : Btrfs peut dire **« No space left on device »** alors que `df` montre de la place → **métadonnées/chunks saturés**. Diagnostic puis rééquilibrage :
+```
+sudo btrfs filesystem usage /mnt/pool_btrfs
+sudo btrfs balance start -dusage=50 /mnt/pool_btrfs
+```
+
+> Suite d'exercices qui font « cliquer » Btrfs : **1)** pool RAID1 sur 2 **disques** (sdc+sdd) → **2)** snapshot `-r` → **3)** `send | receive` vers sde → **4)** `scrub` → **5)** simuler une panne (`btrfs replace`).
 
 ---
 
