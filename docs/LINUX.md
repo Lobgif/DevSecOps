@@ -38,6 +38,7 @@ Les sujets **Docker/conteneurs, CI/CD, cloud et transversaux** restent dans [`De
 22. iSCSI : stockage bloc distant (target LIO + initiator open-iscsi, CHAP)
 23. udev : nommage des périphériques & règles
 24. LLDAP : annuaire LDAP léger (Ubuntu + équivalents AlmaLinux)
+25. SSSD : authentifier des utilisateurs Linux sur LLDAP en LDAPS (client AlmaLinux)
 
 ---
 
@@ -1968,7 +1969,7 @@ sudo chmod 640 /etc/lldap/certs/lldap.key            # bonne pratique : clé pri
   ls -Z /etc/lldap/certs
   sudo restorecon -Rv /etc/lldap/certs
   ```
-> Limite signalée par le guide : le LDAPS (6360) n'avait **pas** été validé de bout en bout (seul 3890 testé). Avant d'exposer, tester la chaîne TLS côté client (truststore + nom d'hôte).
+> LDAPS (6360) **validé de bout en bout** en §25 (client SSSD AlmaLinux) : il faut, côté client, truster la CA mkcert et se connecter par le **nom** inscrit dans le cert (pas l'IP).
 
 ### 24.5 Configurer `lldap_config.toml`
 
@@ -2061,16 +2062,211 @@ ldapsearch -H ldap://localhost:3890 \
 - ⚠️ **`-w <pass>` en clair** apparaît dans l'historique shell et dans `ps` → préférer **`-W`** (demande interactive) ou `-y fichier_mot_de_passe`.
 - Résultat attendu : l'entrée `admin` (classes `inetOrgPerson`, `posixAccount`, `mailAccount`, `person`) + les 3 groupes sous `ou=groups`. `result: 0 Success` = bind OK.
 
-### 24.9 Créer utilisateurs / groupes, intégrations
+### 24.9 Préparer LLDAP pour des clients POSIX (SSSD) — via l'UI web
 
-- Création **via l'interface Web** (le guide ne passe pas par des commandes LDAP d'écriture).
-- **Point d'intégration à surveiller** : LLDAP publie ses groupes en `groupOfUniqueNames` (attribut `uniqueMember`) alors que d'autres annuaires utilisent `groupOfNames` (`member`). LLDAP expose **les deux** (`objectclass: groupOfNames` + `groupOfUniqueNames`) → vérifier quel attribut l'appli cliente (Keycloak, etc.) interroge.
+Tout se fait dans l'interface web (`http://ubuntu.lab.local:17170`, connecté en `admin`). **Point clé découvert à l'usage :** par défaut **LLDAP n'expose pas** les numéros Linux `uidNumber`/`gidNumber` — il faut **créer ces attributs dans le schéma**, sinon un client SSSD ne peut attribuer aucune identité POSIX (`getent` vide ; voir §25).
+
+**a) Ajouter les attributs POSIX au schéma**
+- `User schema` → `+ Add attribute` :
+  - `uidNumber` — type **Integer** — *Visible to users* ✅ (indispensable pour que le compte de service en lecture seule puisse le lire) — *Editable by users* ❌ (un user ne doit pas changer son UID) → Submit ;
+  - idem `gidNumber` (toujours dans **User schema**).
+- `Group schema` → `+ Add attribute` : `gidNumber` — type **Integer** — *Visible* ✅ — *Editable* ❌ → Submit.
+
+**b) Compte de service en lecture seule `svc_sssd`** (ne **jamais** mettre `admin` dans un `sssd.conf`) :
+- `Users` → `+ Create a user` : User ID `svc_sssd`, email → Submit.
+- Sur sa fiche : `Change password` (secret dédié) ; *Group memberships* → ajouter **uniquement** `lldap_strict_readonly` (**surtout pas** `lldap_admin`).
+
+**c) Groupe `equipe` + utilisateur `alice`** :
+- `Groups` → `+ Create a group` : `equipe` → Submit ; sur sa fiche : `Gidnumber` = `5000` → Save.
+- `Users` → `+ Create a user` : `alice` → Submit ; sur sa fiche : `Uidnumber` = `5001`, `Gidnumber` = `5000` → Save ; `Change password` ; *Group memberships* → **`equipe`** (pas `lldap_strict_readonly`).
+
+**Vérifier que les numéros sont bien exposés côté LDAP** (avec le compte de service) :
+```bash
+ldapsearch -x -H ldaps://ubuntu.lab.local:6360 -D "uid=svc_sssd,ou=people,dc=lab,dc=local" -W \
+  -b "dc=lab,dc=local" "(uid=alice)" uid uidNumber gidNumber
+# → doit renvoyer  uidNumber: 5001  et  gidNumber: 5000
+```
+
+> **Intégration** : LLDAP publie ses groupes en `groupOfUniqueNames` (`uniqueMember`) **et** `groupOfNames` (`member`) → vérifier quel attribut l'appli cliente (SSSD, Keycloak…) interroge.
 
 ### 24.10 Rappel sécurité (à ne pas pousser en Git)
 
 `ldap_user_pass`, `jwt_secret`, `key_seed`, la clé privée `lldap.key` et la base `users.db` sont des **secrets** : variables d'environnement ou fichiers `*_FILE` hors dépôt. Les valeurs d'exemple du guide (`changeme`, `RanD0m STR1ng`) ne sont **pas** sûres hors lab.
 
 (voir aussi section 20 NFS + Kerberos — autre brique « identité » ; section 1 clés/TLS)
+
+---
+
+## 25. SSSD : authentifier des utilisateurs Linux sur LLDAP en LDAPS (client AlmaLinux)
+
+**Date :** 2026-12-08  ·  **Statut : fonctionnel de bout en bout** (`getent`, `id`, `su - alice` OK).
+**Guide suivi :** Stéphane Robert — *Authentifier avec LDAP et SSSD* (adapté à LLDAP + LDAPS).
+**Architecture du lab :**
+- Serveur annuaire **LLDAP** : `ubuntu.lab.local` (`<IP_LLDAP>`) — Ubuntu 24.04 (monté en §24).
+- Client **SSSD** : `rhel.lab.local` (`<IP_CLIENT>`) — AlmaLinux 10 (SSSD 2.13).
+- **Authentification via LDAPS (port 6360)** : SSSD 2.13 **refuse le bind en clair** → TLS obligatoire (c'est la clé de ce lab).
+
+Placeholders : `<IP_LLDAP>`, `<IP_CLIENT>`, racine `dc=lab,dc=local`, secrets en `<...>`. Équivalent **Ubuntu/Debian** donné à chaque étape.
+
+### 25.1 Rôle de SSSD + la chaîne d'identité
+
+**SSSD** (*System Security Services Daemon*) est le démon qui connecte un hôte Linux à un annuaire (LDAP, Active Directory, Kerberos/IPA) pour **l'identité** (qui est l'utilisateur, son UID/GID/home/shell) **et l'authentification** (vérifier le mot de passe). Il met en **cache** (connexions hors-ligne possibles).
+
+La chaîne quand on tape `getent passwd alice` ou qu'on se connecte :
+```
+commande → NSS (/etc/nsswitch.conf) ──► sss ──► SSSD ──► LDAP (LLDAP)
+login     → PAM (pam_sss)            ──────────────────►
+```
+- **NSS** = résolution d'identité (lister/trouver un compte). Il faut `sss` sur les lignes `passwd`/`group`/`shadow`.
+- **PAM** = authentification (valider le mot de passe au login). Il faut le module `pam_sss`.
+- Sur RHEL, **`authselect`** câble NSS **et** PAM d'un coup ; sur Debian/Ubuntu c'est **`pam-auth-update`** (+ `libnss-sss` qui gère nsswitch).
+
+### 25.2 Installer les paquets
+
+> **Prérequis côté LLDAP** : les attributs POSIX `uidNumber`/`gidNumber` doivent exister et un compte de service `svc_sssd` (lecture seule) doit être créé — **voir §24.9**. Sans ça, aucune résolution possible.
+
+**AlmaLinux/RHEL** (réalisé) :
+```bash
+sudo dnf install -y sssd sssd-ldap sssd-tools oddjob-mkhomedir openldap-clients
+```
+- `sssd-ldap` = backend LDAP ; `oddjob-mkhomedir` = création du `/home` au 1ᵉʳ login ; `sssd-tools` = **`sssctl`** (diagnostic) — ⚠️ pas inclus dans `sssd-common`, d'où le `command not found` au début avant de l'installer (`sss_cache`, lui, est dans `sssd-common`) ; `openldap-clients` = **`ldapsearch`/`ldapwhoami`** (tests).
+
+**Ubuntu/Debian** :
+```bash
+sudo apt install sssd sssd-ldap libnss-sss libpam-sss oddjob-mkhomedir ldap-utils
+```
+- `libnss-sss` + `libpam-sss` = les modules NSS et PAM (sous RHEL ils sont tirés par `sssd`) ; `ldap-utils` = `ldapsearch`/`ldapwhoami`.
+
+### 25.3 Faire confiance au certificat, résoudre le nom, tester LDAPS
+
+SSSD 2.13 **refuse** d'envoyer le mot de passe du compte de service sur `ldap://` non chiffré → le back-end tombe *offline* (symptôme : `getent` vide, `sssd_be ... Backend is offline` dans le journal). On passe donc par **LDAPS (6360)**. Le certificat LLDAP (mkcert, §24.4) couvre le **nom** `ubuntu.lab.local`, **pas** l'IP → on se connecte **par le nom**.
+
+**1. Résoudre le nom** (si pas de DNS), sur le client :
+```bash
+echo "<IP_LLDAP> ubuntu.lab.local" | sudo tee -a /etc/hosts
+```
+**2. Importer la CA racine mkcert.** Sur le serveur Ubuntu, `mkcert -CAROOT` donne le dossier contenant `rootCA.pem` ; le transférer sur le client (`scp`), puis l'ajouter au magasin de confiance :
+```bash
+# AlmaLinux/RHEL  (la commande update-ca-trust est RHEL-only)
+sudo cp rootCA.pem /etc/pki/ca-trust/source/anchors/lldap-mkcert-ca.crt
+sudo update-ca-trust
+# Ubuntu/Debian (si le client est Debian) :
+#   sudo cp rootCA.pem /usr/local/share/ca-certificates/lldap-mkcert-ca.crt && sudo update-ca-certificates
+```
+**3. Tester la liaison chiffrée AVANT de toucher à SSSD** (test décisif : il isole TLS + CA + nom d'hôte) :
+```bash
+ldapwhoami -x -H ldaps://ubuntu.lab.local:6360 -D "uid=alice,ou=people,dc=lab,dc=local" -W
+# → attendu :  Result: Success (0)   +   dn:uid=alice,ou=people,dc=lab,dc=local
+```
+Si ce test passe, SSSD passera aussi. S'il échoue : cert non trusté (CA), mauvais nom (IP au lieu du FQDN), ou pare-feu 6360 fermé côté serveur.
+
+### 25.4 Écrire `/etc/sssd/sssd.conf` (LDAPS)
+
+Fichier commun aux deux distros (le *pourquoi* de chaque clé est en §25.6) :
+```ini
+[sssd]
+services = nss, pam
+domains = LAB
+
+[domain/LAB]
+id_provider   = ldap
+auth_provider = ldap
+ldap_uri         = ldaps://ubuntu.lab.local:6360
+ldap_search_base = dc=lab,dc=local
+
+ldap_default_bind_dn = uid=svc_sssd,ou=people,dc=lab,dc=local
+ldap_default_authtok = <MOT_DE_PASSE_SVC_SSSD>
+
+ldap_id_mapping        = false
+ldap_user_object_class = person
+ldap_user_name         = uid
+ldap_user_uuid         = entryuuid
+ldap_group_object_class = groupOfUniqueNames
+ldap_group_name         = cn
+ldap_group_uuid         = entryuuid
+
+override_homedir  = /home/%u
+default_shell     = /bin/bash
+cache_credentials = true
+enumerate         = true
+```
+Permissions **obligatoires** (SSSD refuse de démarrer sinon) + vérif :
+```bash
+sudo chmod 600 /etc/sssd/sssd.conf
+sudo chown root:root /etc/sssd/sssd.conf
+sudo sssctl config-check
+```
+> **Piège `config_file_version`** : sur SSSD 2.13 (el10), `config_file_version = 2` dans `[sssd]` est **refusé** par `sssctl config-check` (`Attribute 'config_file_version' is not allowed`). Le laisser **absent** (SSSD démarre sans).
+
+### 25.5 Câbler NSS + PAM, et le `/home` auto
+
+**AlmaLinux/RHEL** (une commande pour NSS **et** PAM) :
+```bash
+sudo authselect select sssd with-mkhomedir --force
+sudo systemctl enable --now oddjobd      # requis par with-mkhomedir
+sudo systemctl enable --now sssd
+```
+- `authselect` réécrit `/etc/nsswitch.conf` (lien vers `/etc/authselect/nsswitch.conf`) en ajoutant `sss`, et active `pam_sss` + `pam_oddjob_mkhomedir`. Ne **pas** éditer `nsswitch.conf` à la main (il est régénéré).
+
+**Ubuntu/Debian** :
+```bash
+sudo pam-auth-update --enable mkhomedir --enable sss
+sudo systemctl enable --now sssd
+```
+- `libnss-sss` ajoute déjà `sss` aux lignes `passwd`/`group`/`shadow` de `/etc/nsswitch.conf` ; `pam-auth-update` branche `pam_sss` + `pam_mkhomedir`. (C'est la commande `pam-auth-update` que tu as tapée par réflexe sur RHEL → `command not found` : elle est **Debian-only**.)
+
+Vérifier NSS dans les deux cas :
+```bash
+grep -E '^(passwd|group|shadow):' /etc/nsswitch.conf    # doit contenir "sss"
+```
+
+### 25.6 Les directives spécifiques LLDAP (et le *pourquoi*)
+
+Le guide (annuaire OpenLDAP classique) se contente des valeurs par défaut. **LLDAP diffère** → d'où les clés ajoutées :
+
+| Directive | Valeur LLDAP | Pourquoi |
+|---|---|---|
+| `ldap_uri` | `ldaps://ubuntu.lab.local:6360` | SSSD 2.13 refuse le bind en clair → **LDAPS obligatoire**, par **nom** (le cert ne couvre pas l'IP). |
+| `ldap_id_mapping` | **`false`** | `true` = mapping **AD** par `objectSID` ; LLDAP n'a pas de SID → **aucun UID attribué, l'utilisateur ne remonte pas**. LLDAP expose des `uidNumber`/`gidNumber` POSIX (créés en §24.9) → on les lit (`false`). |
+| `ldap_group_object_class` | `groupOfUniqueNames` | LLDAP publie ses groupes en `groupOfUniqueNames` (voir §24.9), pas en `posixGroup`/`groupOfNames` par défaut. |
+| `ldap_user_object_class` | `person` | classe présente sur les comptes LLDAP. |
+| `ldap_user_uuid` / `ldap_group_uuid` | `entryuuid` | LLDAP fournit `entryUUID` comme identifiant stable. |
+| `ldap_default_bind_dn` / `ldap_default_authtok` | `uid=svc_sssd,…` / `<pass>` | LLDAP n'autorise pas le bind anonyme → **compte de service dédié en lecture seule** (pas `admin`). |
+
+### 25.7 Valider
+
+```bash
+sudo sssctl config-check          # 0 issue attendu
+getent passwd alice               # alice:*:5001:5000::/home/alice:/bin/bash
+getent group equipe               # equipe:*:5000:
+id alice                          # uid=5001(alice) gid=5000(equipe) groupes=5000(equipe)
+su - alice                        # crée /home/alice (mkhomedir) + shell → [alice@rhel ~]$
+```
+Après **tout** changement de conf, vider le cache (sinon SSSD sert l'ancienne réponse) :
+```bash
+sudo sss_cache -E && sudo systemctl restart sssd
+```
+
+### 25.8 Journal des 6 blocages rencontrés (et résolus)
+
+1. **Pare-feu UFW (Ubuntu) — `Can't contact LDAP server`** : `3890/tcp` et `6360/tcp` fermés par défaut → `sudo ufw allow 3890/tcp` et `sudo ufw allow 6360/tcp` sur le serveur.
+2. **Droits du compte de service — `0` résultat dans `ldapsearch`** : `lldap_strict_readonly` avait été mis sur `alice` au lieu de `svc_sssd` → retiré d'`alice`, attribué **uniquement** à `svc_sssd`.
+3. **Attributs POSIX absents — `getent passwd alice` vide** : LLDAP n'expose pas `uidNumber`/`gidNumber` par défaut, et `ldap_id_mapping = true` attendait un SID Windows → **créer** `uidNumber`(5001)/`gidNumber`(5000) dans User/Group schema (§24.9) **et** passer `ldap_id_mapping = false`.
+4. **SELinux, port non standard — `connect failed: Permission non accordée`** : SELinux confine `sssd_t` aux ports LDAP connus → autoriser le port (voir §25.9).
+5. **`STARTTLS` sur 3890 échoue / clair refusé (SSSD 2.13)** — `Backend is offline` : bascule définitive vers `ldaps://ubuntu.lab.local:6360` après import de `rootCA.pem` dans `/etc/pki/ca-trust/source/anchors/` + `update-ca-trust` (§25.3). **C'est le blocage central.**
+6. **SSH par mot de passe refusé — `Permission denied (publickey)`** : `PasswordAuthentication no` est actif sur AlmaLinux → on **ne touche pas** à la conf SSH (durcissement légitime) ; on valide PAM + `mkhomedir` via **`su - alice`** à la place.
+
+### 25.9 Sécurité / production (et SELinux)
+
+- **SELinux (AlmaLinux)** : si un déni apparaît (`connect failed` ; vérifier `sudo ausearch -m avc -ts recent`), autoriser le port LDAPS pour `sssd_t` :
+  ```bash
+  sudo semanage port -a -t ldap_port_t -p tcp 6360
+  ```
+- **Compte de bind en lecture seule** : `svc_sssd` membre de `lldap_strict_readonly`, **jamais** `admin`.
+- **Restreindre l'accès** : `access_provider = ldap` + `ldap_access_filter = memberOf=cn=equipe,ou=groups,dc=lab,dc=local` pour n'autoriser qu'un groupe.
+- **Secrets hors Git** : `sssd.conf` contient `ldap_default_authtok` → `chmod 600` + `chown root:root`, **jamais** versionné. Le `rootCA.pem` est public (pas secret), mais **la clé privée** du serveur reste sur LLDAP (§24.4).
+
+(voir aussi section 24 LLDAP — le serveur ; section 20 NFS + Kerberos — authentification forte ; section 4 utilisateurs/groupes)
 
 ---
 
@@ -2143,6 +2339,13 @@ signalé à part). URL vérifiées lors de la rédaction de chaque section.
 - Dépôt OBS (paquets, home:Masgalor:LLDAP) — https://software.opensuse.org/download/package?package=lldap&project=home%3AMasgalor%3ALLDAP
 - mkcert (CA de développement locale) — https://github.com/FiloSottile/mkcert
 - ldapsearch (manuel) — https://man7.org/linux/man-pages/man1/ldapsearch.1.html
+
+### SSSD (client LDAP)
+- Stéphane Robert — Authentifier avec LDAP et SSSD (guide suivi) — https://www.stephane-robert.info/docs/admin-serveurs/linux/securiser/authentifier-ldap-sssd/
+- SSSD — documentation officielle — https://sssd.io/docs/users/index.html
+- sssd-ldap (manuel, directives) — https://www.mankier.com/5/sssd-ldap
+- Red Hat — configurer l'authentification avec SSSD — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/configuring_authentication_and_authorization_in_rhel/index
+- authselect (profils NSS/PAM) — https://github.com/authselect/authselect
 
 ### NFS (exports, idmapd, Swarm/K8s)
 - Guide suivi — NFS (Stéphane Robert, non officiel) — https://www.stephane-robert.info/docs/services/stockage/nfs/
