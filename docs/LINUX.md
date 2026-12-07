@@ -36,6 +36,8 @@ Les sujets **Docker/conteneurs, CI/CD, cloud et transversaux** restent dans [`De
 20. NFS + Kerberos (`sec=krb5p`) de bout en bout : AlmaLinux (KDC+serveur) ↔ Ubuntu (client)
 21. Samba (SMB3 durci & chiffré) : serveur AlmaLinux ↔ client Ubuntu
 22. iSCSI : stockage bloc distant (target LIO + initiator open-iscsi, CHAP)
+23. udev : nommage des périphériques & règles
+24. LLDAP : annuaire LDAP léger (Ubuntu + équivalents AlmaLinux)
 
 ---
 
@@ -261,7 +263,42 @@ groups alice                   # voir ses groupes
 
 **Piège testé en certif :** `usermod -aG` = **a**ppend (ajoute sans écraser). `usermod -G` **sans `-a`** **écrase** tous les groupes existants. Toujours **`-aG`**.
 
-### 4.4 root verrouillé (bonne pratique Debian/Ubuntu)
+### 4.4 Le groupe privé homonyme (User Private Group)
+
+Dans `id paul`, le **groupe principal** s'appelle `paul`, pas `users` :
+```
+uid=1001(paul) gid=1001(paul) groupes=1001(paul)
+```
+C'est le comportement par défaut de **Debian, Ubuntu et RHEL** modernes : `useradd` crée pour chaque compte un **groupe qui porte le même nom** (homonyme) et dont le compte est le **seul membre** (privé). Souvent **même numéro** que l'uid (ici 1001/1001), par convention.
+
+**Pourquoi ça existe — le cloisonnement par défaut.** L'ancien modèle UNIX mettait tout le monde dans un seul `users` :
+```
+paul  → gid users        marie → gid users
+```
+Si Paul crée un fichier avec des droits de groupe larges (`rw-rw----`), **Marie peut le lire/écrire** car elle est aussi dans `users` → fuite. Avec un groupe privé, « le groupe » d'un fichier de Paul = `paul`, et **personne d'autre n'est dedans** → aucune fuite, même avec des droits de groupe généreux.
+
+**Lien avec `umask 002`.** Le `umask` décide des droits retirés par défaut :
+- `umask 022` (ancien) → `rw-r--r--`, le groupe ne peut pas écrire ;
+- `umask 002` (défaut sur ces distros) → `rw-rw-r--`, le groupe **peut** écrire.
+
+`umask 002` serait **dangereux** avec un `users` partagé (tout le monde pourrait écrire les fichiers des autres). Avec le groupe privé homonyme, « le groupe » = toi seul → **sans danger**, tout en restant pratique pour un **dossier d'équipe** (on change juste le groupe du dossier + `chmod g+s`).
+
+**Piloter le comportement :**
+
+| Où | Directive / option | Effet |
+|---|---|---|
+| `/etc/login.defs` | `USERGROUPS_ENAB yes` | active le groupe homonyme par défaut (réglage global) |
+| `useradd -U` / `--user-group` | — | **crée** le groupe homonyme (défaut) |
+| `useradd -N` / `--no-user-group` | — | **ne le crée pas** → le compte reçoit le groupe de `GROUP` dans `/etc/default/useradd` (souvent `users`, gid 100) |
+
+**Test rapide (à nettoyer après) :**
+```bash
+sudo useradd test1 && id test1       # gid=...(test1)  → groupe homonyme
+sudo useradd -N test2 && id test2    # gid=100(users)  → pas de groupe homonyme
+sudo userdel -r test1 test2
+```
+
+### 4.5 root verrouillé (bonne pratique Debian/Ubuntu)
 
 Plutôt qu'un root avec mot de passe (1ʳᵉ cible des attaques SSH par force brute), on **verrouille root** et on passe par `sudo` (traçable). Vérifier / verrouiller :
 
@@ -270,7 +307,7 @@ sudo passwd -S root    # root L = Locked (bien) · root P = Password (actif)
 sudo passwd -l root    # -l = lock
 ```
 
-### 4.5 Inspecter un processus (3 vues complémentaires)
+### 4.6 Inspecter un processus (3 vues complémentaires)
 
 ```bash
 pgrep -l sshd          # chercher un processus par nom (vide = aucun ; echo $? → 1)
@@ -282,7 +319,7 @@ systemctl = le **service** ; pgrep/ps = le **processus** réel. Philosophie Unix
 
 > Note : **WSL ne lance pas systemd** par défaut → les services (ssh, cron) n'y tournent pas automatiquement. La pratique systemd se fait sur une **vraie VM** (Debian/Ubuntu).
 
-### 4.6 Durcir les montages : `nodev`, `nosuid`, `noexec`
+### 4.7 Durcir les montages : `nodev`, `nosuid`, `noexec`
 
 Options de montage (génériques, tous FS ; dans `/etc/fstab`) qui **retirent des capacités dangereuses** à toute zone **inscriptible par les utilisateurs** (`/tmp`, `/var/tmp`, `/dev/shm`, partages NFS/Samba, médias amovibles). Principe du **moindre privilège** appliqué au stockage.
 
@@ -1729,6 +1766,314 @@ sudo targetcli ls /                                  # (côté target) voir la c
 
 ---
 
+## 23. udev : nommage des périphériques & règles
+
+**Date :** 2026-12-07
+
+`udev` est le gestionnaire de périphériques de l'espace utilisateur. Quand le noyau détecte un matériel, il émet un **uevent** ; `udevd` applique ses **règles** et peuple `/dev` : il crée le nœud de device (`/dev/sdb`), des **liens symboliques stables**, fixe les permissions/propriétaire et le **contexte SELinux**. Tout est dynamique (branchement à chaud inclus).
+
+### 23.1 Le problème : `/dev/sdX` n'est pas stable
+
+Le nom `sda`/`sdb`/… dépend de **l'ordre d'énumération** au boot (quel contrôleur répond en premier). Ajoute un disque, change un câble/port, et `sdb` peut devenir `sdc`. Monter un FS ou cibler un disque par `/dev/sdb` dans un script, une règle ou `/etc/fstab` est donc **fragile** : au reboot, on peut formater le mauvais disque.
+
+👉 **Règle d'or : cibler par identité stable**, pas par nom cinétique.
+
+### 23.2 Les noms stables (les `DEVLINKS`)
+
+`udev` crée pour chaque device des liens dans `/dev/disk/` :
+
+| Lien | Basé sur | Quand l'utiliser |
+|---|---|---|
+| `/dev/disk/by-id/…` | **numéro de série** / modèle du disque | le plus stable pour un **disque physique** (fstab, règles) |
+| `/dev/disk/by-uuid/…` | **UUID du système de fichiers** | monter une **partition formatée** (le choix standard en fstab) |
+| `/dev/disk/by-path/…` | emplacement **physique** (bus PCI/port SATA) | « le disque dans tel port », suit le slot pas le disque |
+| `/dev/disk/by-diskseq/…` | numéro de séquence noyau | usage interne, peu pour l'admin |
+
+Exemple lu dans `udevadm info --name=/dev/sdb` :
+```
+DEVLINKS=/dev/disk/by-id/ata-VBOX_HARDDISK_VBd3e883b8-81be2dc2
+         /dev/disk/by-path/pci-0000:00:0d.0-ata-2
+         /dev/disk/by-diskseq/4
+```
+> C'est exactement la raison du `UUID=...` dans les fstab des labs Btrfs/iSCSI (§16, §22) : le montage survit au changement de nom du device.
+
+### 23.3 Inspecter un device : `udevadm info`
+
+```bash
+udevadm info --name=/dev/sdb        # propriétés (E: CLÉ=valeur) + DEVLINKS + chemin sysfs
+udevadm info --query=property --name=/dev/sdb   # seulement les variables (ID_SERIAL, ID_BUS…)
+```
+Les lignes `E:` sont les **propriétés** exportées (ex. `ID_SERIAL`, `ID_BUS=ata`, `ID_PART_TABLE_TYPE=gpt`). Ce sont elles que les autres couches (systemd, scripts) consomment.
+
+### 23.4 Remonter la chaîne pour écrire une règle : `--attribute-walk`
+
+```bash
+udevadm info --attribute-walk --name=/dev/sdb
+```
+Affiche le device **et tous ses parents** (ici `sdb` → `target3:0:0` → `host3` → `ata4` → `pci`), avec tous les `ATTR{...}` disponibles. **Pourquoi c'est clé :** une règle udev se compose des attributs **d'un seul device** + ceux d'**un seul parent** (interdit de mélanger plusieurs niveaux de parents dans la même règle).
+
+Règle type — nom fixe + permissions, par numéro de série (dans `/etc/udev/rules.d/99-local.rules`) :
+```
+SUBSYSTEM=="block", ENV{ID_SERIAL_SHORT}=="VBd3e883b8-81be2dc2", SYMLINK+="mon-disque-data", GROUP="disk", MODE="0660"
+```
+- `==` = **condition** (matcher) ; `=`/`+=` = **affectation** (ce que la règle fait).
+- `SYMLINK+="mon-disque-data"` → crée `/dev/mon-disque-data` qui pointe **toujours** vers ce disque, quel que soit son `sdX`.
+
+### 23.5 Observer les événements en direct : `udevadm monitor`
+
+```bash
+udevadm monitor            # Ctrl-C pour quitter
+```
+Affiche deux flux : `KERNEL` (uevent **brut** émis par le noyau) et `UDEV` (événement **après** application des règles). Indispensable pour voir *ce qui se passe* quand on branche/retire un disque, ou pour déboguer une règle (`--property` pour voir les variables, `--udev`/`--kernel` pour filtrer).
+
+### 23.6 Recharger et rejouer : `control --reload` + `trigger`
+
+Après avoir écrit/modifié une règle :
+```bash
+sudo udevadm control --reload     # recharge les fichiers de règles en mémoire (sans reboot)
+sudo udevadm trigger              # REJOUE les uevents des devices DÉJÀ présents
+```
+- `--reload` seul ne suffit pas : sans `trigger`, la nouvelle règle ne s'appliquera qu'au **prochain** branchement. `trigger` force sa prise en compte **immédiate** sur l'existant.
+- Cibler finement : `sudo udevadm trigger --name-match=sdb` (ne rejoue que ce device).
+
+### 23.7 Le nœud de device vu par `stat`
+
+```bash
+stat /dev/sdb
+#  fichier spécial de blocs ... Type de périph. : 8,16
+#  Accès : (0660/brw-rw----)  UID : root  GID : disk
+#  Contexte : system_u:object_r:fixed_disk_device_t:s0
+```
+- `b` au début = **block device** (vs `c` = caractère, ex. `/dev/tty0`).
+- `8,16` = **major 8 / minor 16** : le major identifie le **pilote** (8 = disques SCSI/SATA `sd`), le minor l'**instance** (16 = `sdb`, 0 = `sda`, 32 = `sdc`…).
+- `fixed_disk_device_t` = **label SELinux** du nœud : une politique encadre qui peut ouvrir le disque brut. C'est udev (via les règles) qui pose propriétaire/groupe/mode/label.
+
+### 23.8 Inventaire matériel : `lshw`, `lsblk`
+
+```bash
+sudo lshw -class disk -class storage     # modèle, série, taille, bus de chaque disque
+lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,SERIAL   # vue arbre + FS + point de montage
+```
+`lshw` donne l'inventaire complet (bus PCI/SATA, série) ; `lsblk` est plus lisible au quotidien pour voir **qui est monté où** et le **type de FS**. Utile avant un lab stockage pour repérer les disques **libres** (sans FS ni montage).
+
+(voir aussi section 8 partitionnement/LVM, section 16 Btrfs, section 22 iSCSI)
+
+---
+
+## 24. LLDAP : annuaire LDAP léger (Ubuntu + équivalents AlmaLinux)
+
+**Date :** 2026-12-07
+**Guide suivi :** Stéphane Robert — *LLDAP* (lien en Ressources).
+**Convention :** chaque étape donne la version **Ubuntu** (celle réalisée) puis l'**équivalent AlmaLinux/RHEL**. Placeholders : `<MOT_DE_PASSE_ADMIN>`, `<JWT_SECRET>`, `<KEY_SEED>`, racine `dc=lab,dc=local`, hôte `ubuntu.lab.local`.
+
+### 24.1 Qu'est-ce que LLDAP + les 3 ports
+
+**LLDAP** (*Light LDAP*) = serveur LDAP **léger** avec **interface Web**, backend **SQLite** par défaut. Pensé pour petites équipes / homelab, là où OpenLDAP ou 389 Directory Server sont trop lourds. Il expose un sous-ensemble du protocole LDAP (suffisant pour l'authentification d'applis : Keycloak, Nextcloud, GitLab…).
+
+| Port | Rôle |
+|---|---|
+| **3890** | LDAP en clair (bind + recherche) |
+| **6360** | LDAPS (LDAP sur TLS) |
+| **17170** | interface Web d'administration (`http://<hôte>:17170`) |
+
+Trois **groupes prédéfinis** créés au 1ᵉʳ démarrage : `lldap_admin` (administre tout), `lldap_password_manager` (réinitialise les mots de passe), `lldap_strict_readonly` (lecture seule). Et un utilisateur **`admin`** créé depuis la config.
+
+### 24.2 Prérequis (paquets)
+
+**Ubuntu :**
+```bash
+sudo apt update && sudo apt install sqlite3 libsqlite3-dev mkcert ldap-utils
+```
+**AlmaLinux :**
+```bash
+sudo dnf install sqlite sqlite-devel openldap-clients
+# mkcert n'est pas dans les dépôts de base : activer EPEL puis, si absent, installer le binaire
+sudo dnf install epel-release nss-tools
+# mkcert via binaire officiel si le paquet n'existe pas :
+#   curl -L -o mkcert https://dl.filippo.io/mkcert/latest?for=linux/amd64
+#   chmod +x mkcert && sudo mv mkcert /usr/local/bin/
+```
+Équivalences de paquets :
+
+| Rôle | Ubuntu (apt) | AlmaLinux (dnf) |
+|---|---|---|
+| base SQLite + dev | `sqlite3 libsqlite3-dev` | `sqlite sqlite-devel` |
+| client LDAP (`ldapsearch`) | `ldap-utils` | `openldap-clients` |
+| CA locale de dev | `mkcert` | `nss-tools` + binaire `mkcert` |
+
+### 24.3 Installer LLDAP (dépôt OBS)
+
+Le guide installe depuis le dépôt **OBS** (openSUSE Build Service) du mainteneur `home:Masgalor:LLDAP`.
+
+**Ubuntu** (clé dans `/etc/apt/keyrings/`, mode `Signed-By` recommandé) :
+```bash
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://download.opensuse.org/repositories/home:/Masgalor:/LLDAP/xUbuntu_24.04/Release.key \
+  | gpg --dearmor | sudo tee /etc/apt/keyrings/lldap.gpg > /dev/null
+sudo tee /etc/apt/sources.list.d/lldap.sources > /dev/null <<'EOF'
+Types: deb
+URIs: https://download.opensuse.org/repositories/home:/Masgalor:/LLDAP/xUbuntu_24.04/
+Suites: /
+Signed-By: /etc/apt/keyrings/lldap.gpg
+EOF
+sudo apt update
+apt-cache policy lldap          # vérifier que le Candidate vient bien de download.opensuse.org
+sudo apt install lldap
+lldap --version
+```
+> Debian 13 : remplacer `xUbuntu_24.04` par `Debian_13` dans les deux URL.
+
+**AlmaLinux** (dépôt `.repo` + import de clé RPM) :
+```bash
+# Choisir le "target" qui correspond à ta version sur la page du projet OBS
+# (ex. AlmaLinux_9 / RHEL_9 / CentOS_9). On illustre avec <TARGET>.
+sudo tee /etc/yum.repos.d/lldap.repo > /dev/null <<'EOF'
+[home_Masgalor_LLDAP]
+name=LLDAP (OBS home:Masgalor)
+baseurl=https://download.opensuse.org/repositories/home:/Masgalor:/LLDAP/<TARGET>/
+enabled=1
+gpgcheck=1
+gpgkey=https://download.opensuse.org/repositories/home:/Masgalor:/LLDAP/<TARGET>/repodata/repomd.xml.key
+EOF
+sudo dnf makecache
+sudo dnf install lldap
+lldap --version
+```
+> ⚠️ **À vérifier** : le `<TARGET>` RHEL-like exact dépend de ce qu'OBS publie — consulter la page du projet (lien Ressources) et reprendre l'URL affichée. Ne pas inventer l'URL : si le target n'existe pas, installer le **binaire** depuis les *releases* GitHub de nitnelave/lldap et créer l'unité systemd à la main.
+
+L'installation crée l'utilisateur système **`lldap`** et le dossier **`/etc/lldap/`** (config `lldap_config.toml`) — identique sur les deux distros.
+
+### 24.4 Certificats TLS pour LDAPS (port 6360)
+
+Génération avec **mkcert** (CA de développement locale, sinon un vrai certificat en prod).
+
+**Ubuntu ET AlmaLinux** (identique) :
+```bash
+cd ~
+mkcert -install                                      # installe la CA locale dans le magasin
+mkcert 'ubuntu.lab.local' localhost 127.0.0.1 ::1    # → ubuntu.lab.local+3.pem et +3-key.pem
+```
+Mise en place des fichiers (c'est ce que tu as fait) :
+```bash
+sudo mkdir -p /etc/lldap/certs
+sudo mv ~/ubuntu.lab.local+3-key.pem /etc/lldap/certs/lldap.key
+sudo mv ~/ubuntu.lab.local+3.pem     /etc/lldap/certs/lldap.pem
+sudo chown -R lldap:lldap /etc/lldap/certs
+sudo chmod 640 /etc/lldap/certs/lldap.key            # bonne pratique : clé privée NON lisible par tous
+```
+- `+3` = mkcert a signé **4 noms** (le FQDN + 3 SAN : localhost, 127.0.0.1, ::1). Le nom utilisé par le client doit figurer dans le certificat, sinon la validation TLS échoue.
+- Le guide ne met **pas** de `chmod` sur la clé ; on l'ajoute (`640`, groupe `lldap`) → **moindre privilège** sur un secret privé.
+- **AlmaLinux (SELinux)** : les certs dans `/etc/lldap/certs` doivent avoir un contexte lisible par le service. Si LLDAP ne lit pas sa clé en *Enforcing*, vérifier/rétablir :
+  ```bash
+  ls -Z /etc/lldap/certs
+  sudo restorecon -Rv /etc/lldap/certs
+  ```
+> Limite signalée par le guide : le LDAPS (6360) n'avait **pas** été validé de bout en bout (seul 3890 testé). Avant d'exposer, tester la chaîne TLS côté client (truststore + nom d'hôte).
+
+### 24.5 Configurer `lldap_config.toml`
+
+Fichier `/etc/lldap/lldap_config.toml` (format TOML), **identique sur les deux distros**. Clés essentielles :
+
+```toml
+ldap_host = "0.0.0.0"
+ldap_port = 3890
+http_host = "0.0.0.0"
+http_port = 17170
+http_url  = "http://ubuntu.lab.local"
+
+ldap_base_dn   = "dc=lab,dc=local"
+ldap_user_dn   = "admin"
+ldap_user_email = "admin@example.com"
+ldap_user_pass = "<MOT_DE_PASSE_ADMIN>"        # >= 8 car. ; utilisé SEULEMENT à la 1re création
+
+jwt_secret = "<JWT_SECRET>"                     # secret aléatoire pour les sessions
+key_seed   = "<KEY_SEED>"                       # >= 12 car. ; dérive la clé de chiffrement
+key_file   = ""                                 # vide OBLIGATOIRE si key_seed est défini
+
+database_url = "sqlite:///var/lib/lldap/users.db?mode=rwc"
+
+[ldaps_options]
+enabled   = true
+port      = 6360
+cert_file = "/etc/lldap/certs/lldap.pem"
+key_file  = "/etc/lldap/certs/lldap.key"
+```
+
+Points à comprendre (et le *pourquoi*) :
+- `ldap_base_dn` = **racine de l'annuaire** (arbitraire mais à **réutiliser à l'identique** dans toutes les intégrations). L'admin devient `uid=admin,ou=people,dc=lab,dc=local`.
+- `ldap_user_pass` / `ldap_user_email` ne servent **qu'à la création initiale** : les changer ensuite dans le fichier n'a aucun effet (le mot de passe se gère via l'interface Web). Pour forcer un reset : `force_ldap_user_pass_reset = true` (ou `"always"`).
+- `jwt_secret` : à générer, **jamais** en clair dans un dépôt Git → le passer par variable d'environnement `LLDAP_JWT_SECRET` (ou `..._FILE`). Le changer **invalide toutes les sessions**. Générer :
+  ```bash
+  LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo
+  ```
+- `key_seed` vs `key_file` : LLDAP dérive sa clé **soit** d'un `key_seed` (recommandé par le guide) **soit** d'un `key_file`. ⚠️ **Le piège vu dans tes logs** :
+  > `WARNING: A key_seed was given, we will ignore the key_file ... Set key_file to an empty string to silence this message.`
+  → quand on utilise `key_seed`, il **faut** mettre `key_file = ""` pour supprimer l'avertissement.
+- `database_url` : `?mode=rwc` = **r**ead/**w**rite/**c**reate → crée `users.db` au 1ᵉʳ lancement. PostgreSQL/MySQL possibles en remplacement.
+- Secrets par **variable d'environnement** (prod) : `LLDAP_LDAP_USER_PASS`, `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED`, etc. (double underscore pour les sections : `LLDAP_LDAPS_OPTIONS__PORT`).
+
+### 24.6 Démarrer le service (systemd — identique)
+
+```bash
+sudo systemctl enable lldap --now
+sudo systemctl status lldap
+journalctl -u lldap
+```
+Au 1ᵉʳ démarrage, les logs montrent la séquence normale : *Upgrading DB schema* (migrations SQLite v1→v11), création des 3 groupes (`lldap_admin`, `lldap_password_manager`, `lldap_strict_readonly`), création de l'utilisateur `admin`, puis l'écoute sur les 3 ports.
+
+### 24.7 Pare-feu
+
+**Ubuntu (ufw)** :
+```bash
+sudo ufw allow 17170/tcp       # interface Web
+sudo ufw allow 6360/tcp        # LDAPS
+# 3890 (clair) : ne l'ouvrir que si un client distant en a besoin
+```
+**AlmaLinux (firewalld)** :
+```bash
+sudo firewall-cmd --permanent --add-port=17170/tcp
+sudo firewall-cmd --permanent --add-port=6360/tcp
+sudo firewall-cmd --reload
+```
+> **SELinux (AlmaLinux)** : LLDAP écoute sur des ports **non standards** (3890/6360/17170). Si le service est confiné et que le bind est refusé en *Enforcing*, autoriser les ports (type `ldap_port_t` pour le LDAP) :
+> ```bash
+> sudo semanage port -a -t ldap_port_t -p tcp 3890
+> sudo semanage port -a -t ldap_port_t -p tcp 6360
+> ```
+> (le port Web 17170 relève de `http_port_t` si confiné). À n'appliquer que si un déni SELinux apparaît dans `ausearch -m avc -ts recent`.
+
+### 24.8 Valider
+
+Écoute (identique) :
+```bash
+sudo ss -tulnp | grep lldap        # LISTEN sur 3890, 6360, 17170 (processus lldap)
+```
+Interface Web : `http://ubuntu.lab.local:17170` → login `admin` / `<MOT_DE_PASSE_ADMIN>`.
+
+Bind + recherche LDAP (`ldapsearch`, fourni par `ldap-utils`/`openldap-clients`) :
+```bash
+ldapsearch -H ldap://localhost:3890 \
+  -D "uid=admin,ou=people,dc=lab,dc=local" \
+  -W \
+  -b "dc=lab,dc=local" "(objectClass=*)"
+```
+- `-D` = **bind DN** (qui s'authentifie), `-b` = **base de recherche**, `-H` = URI du serveur.
+- ⚠️ **`-w <pass>` en clair** apparaît dans l'historique shell et dans `ps` → préférer **`-W`** (demande interactive) ou `-y fichier_mot_de_passe`.
+- Résultat attendu : l'entrée `admin` (classes `inetOrgPerson`, `posixAccount`, `mailAccount`, `person`) + les 3 groupes sous `ou=groups`. `result: 0 Success` = bind OK.
+
+### 24.9 Créer utilisateurs / groupes, intégrations
+
+- Création **via l'interface Web** (le guide ne passe pas par des commandes LDAP d'écriture).
+- **Point d'intégration à surveiller** : LLDAP publie ses groupes en `groupOfUniqueNames` (attribut `uniqueMember`) alors que d'autres annuaires utilisent `groupOfNames` (`member`). LLDAP expose **les deux** (`objectclass: groupOfNames` + `groupOfUniqueNames`) → vérifier quel attribut l'appli cliente (Keycloak, etc.) interroge.
+
+### 24.10 Rappel sécurité (à ne pas pousser en Git)
+
+`ldap_user_pass`, `jwt_secret`, `key_seed`, la clé privée `lldap.key` et la base `users.db` sont des **secrets** : variables d'environnement ou fichiers `*_FILE` hors dépôt. Les valeurs d'exemple du guide (`changeme`, `RanD0m STR1ng`) ne sont **pas** sûres hors lab.
+
+(voir aussi section 20 NFS + Kerberos — autre brique « identité » ; section 1 clés/TLS)
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
@@ -1782,6 +2127,22 @@ signalé à part). URL vérifiées lors de la rédaction de chaque section.
 - usermod (manuel) — https://man7.org/linux/man-pages/man8/usermod.8.html
 - Docker : le groupe docker = accès root (post-install) — https://docs.docker.com/engine/install/linux-postinstall/
 - Activer systemd dans WSL — https://learn.microsoft.com/windows/wsl/systemd
+- login.defs (`USERGROUPS_ENAB`, groupe privé) — https://man7.org/linux/man-pages/man5/login.defs.5.html
+
+### udev (nommage des périphériques & règles)
+- udevadm (manuel) — https://man7.org/linux/man-pages/man8/udevadm.8.html
+- udev (manuel, syntaxe des règles) — https://man7.org/linux/man-pages/man7/udev.7.html
+- Red Hat — gestion des périphériques avec udev — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/monitoring_and_managing_system_status_and_performance/index
+- lshw — https://ezix.org/project/wiki/HardwareLiSter
+- lsblk (manuel) — https://man7.org/linux/man-pages/man8/lsblk.8.html
+
+### LLDAP (annuaire LDAP léger)
+- Stéphane Robert — LLDAP (guide suivi) — https://www.stephane-robert.info/docs/services/identite/lldap/
+- LLDAP (projet officiel, nitnelave) — https://github.com/lldap/lldap
+- LLDAP — exemple de configuration commentée — https://github.com/lldap/lldap/blob/main/lldap_config.docker_template.toml
+- Dépôt OBS (paquets, home:Masgalor:LLDAP) — https://software.opensuse.org/download/package?package=lldap&project=home%3AMasgalor%3ALLDAP
+- mkcert (CA de développement locale) — https://github.com/FiloSottile/mkcert
+- ldapsearch (manuel) — https://man7.org/linux/man-pages/man1/ldapsearch.1.html
 
 ### NFS (exports, idmapd, Swarm/K8s)
 - Guide suivi — NFS (Stéphane Robert, non officiel) — https://www.stephane-robert.info/docs/services/stockage/nfs/
