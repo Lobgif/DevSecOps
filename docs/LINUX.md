@@ -341,6 +341,46 @@ Ces options **s'ajoutent** aux permissions Unix (elles ne les remplacent pas) = 
 
 > **→ Renvoi projet capstone DevSecOps** : ces montages durcis sont appliqués **automatiquement** par un playbook **Ansible** (phase « durcissement CIS ») de la plateforme portfolio — à présenter comme *« hardening systèmes conforme CIS, en IaC »*. (Projet capstone, doc à venir.)
 
+### 4.8 ACL (`setfacl` / `getfacl`) : permissions fines au-delà de `chmod`
+
+`chmod` ne gère que **3 entités** (propriétaire / groupe / autres). Dès qu'on veut donner un droit à **un utilisateur ou un groupe précis en plus**, sans toucher aux autres, on utilise les **ACL** (*Access Control Lists*). Elles **s'ajoutent** aux permissions Unix classiques.
+
+**Syntaxe d'une règle : `type:nom:droits`** (pas de mode octal à 3 chiffres comme `755`, mais des lettres) :
+
+| Bloc | Valeurs | Signification |
+|---|---|---|
+| **type** | `u`/`user`, `g`/`group`, `m`/`mask`, `o`/`other`, préfixe `d:` (default) | cible un utilisateur, un groupe, le masque, les autres, ou une règle **héritée** par les futurs fichiers d'un dossier |
+| **nom** | `bob`, `equipe`, `5001`… ou **vide** | l'utilisateur/groupe ciblé ; vide = le propriétaire (`u::`) ou le groupe propriétaire (`g::`) |
+| **droits** | `r` `w` `x` `X` `-` (ou 1 chiffre octal : `7`=rwx, `5`=r-x, `0`=---) | `X` = exécution **seulement sur les dossiers** (entrer dedans) sans rendre les fichiers texte exécutables |
+
+**Options de `setfacl` :**
+
+| Option | Action |
+|---|---|
+| `-m` | **modifier/ajouter** une règle |
+| `-x` | **supprimer** une règle précise (sans les droits à la fin : `-x u:bob`) |
+| `-b` | **tout** supprimer (retire toutes les ACL **et** le `+` dans `ls -l`) |
+| `-R` | récursif (dossier + contenu) |
+| `-d` | règle **par défaut** (héritée ; dossiers uniquement) |
+| `-k` | supprimer les ACL **par défaut** d'un dossier |
+
+**Exemples :**
+```bash
+getfacl /srv/rapport.txt                              # LIRE les ACL
+sudo setfacl -m u:bob:rw /srv/rapport.txt             # bob : lecture+écriture
+sudo setfacl -m u:bob:rw,g:equipe:r-x,o:--- /srv/rapport.txt   # plusieurs règles (virgules)
+sudo setfacl -R -m u:bob:rwX /srv/projet             # dossier + contenu existant
+sudo setfacl -R -d -m u:bob:rwX /srv/projet          # + héritage pour les FUTURS fichiers
+sudo setfacl -x u:bob /srv/rapport.txt               # retirer la règle de bob
+sudo setfacl -b /srv/rapport.txt                     # tout effacer
+getfacl /srv/rapport.txt | sudo setfacl --set-file=- /srv/autre.txt   # cloner les ACL
+```
+
+**3 points à retenir :**
+1. **Le `+` dans `ls -l`** (`-rw-r--r--+`) signale qu'au moins une ACL étendue est active.
+2. **Le `mask::`** est le **plafond** des droits effectifs pour tous les utilisateurs/groupes **nommés** (et le groupe propriétaire). Si `user:bob:rwx` mais `mask::r--`, bob n'a **que `r--`**. ⚠️ **Piège RHCSA** : un `chmod` sur un fichier avec ACL **modifie le `mask`**, donc peut **réduire silencieusement** les droits ACL. Vérifier avec `getfacl` après un `chmod`.
+3. **`chown alice:alice` échoue** si `alice` a `equipe` comme **groupe principal** (gid 5000) → il n'existe pas de groupe `alice`. D'où `chown alice:equipe` qui marche. (Lié au groupe privé homonyme, §4.4 : ici alice **n'a pas** de groupe homonyme car créée avec `equipe` en principal.)
+
 ---
 
 ## 5. Pare-feu : ufw (Debian/Ubuntu)
@@ -2324,6 +2364,10 @@ signalé à part). URL vérifiées lors de la rédaction de chaque section.
 - Docker : le groupe docker = accès root (post-install) — https://docs.docker.com/engine/install/linux-postinstall/
 - Activer systemd dans WSL — https://learn.microsoft.com/windows/wsl/systemd
 - login.defs (`USERGROUPS_ENAB`, groupe privé) — https://man7.org/linux/man-pages/man5/login.defs.5.html
+- setfacl (manuel) — https://man7.org/linux/man-pages/man1/setfacl.1.html
+- getfacl (manuel) — https://man7.org/linux/man-pages/man1/getfacl.1.html
+- acl (format des ACL POSIX) — https://man7.org/linux/man-pages/man5/acl.5.html
+- Red Hat — contrôle d'accès via ACL — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/managing_file_systems/assembly_controlling-access-to-files-with-acls_managing-file-systems
 
 ### udev (nommage des périphériques & règles)
 - udevadm (manuel) — https://man7.org/linux/man-pages/man8/udevadm.8.html
