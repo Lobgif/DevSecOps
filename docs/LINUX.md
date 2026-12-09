@@ -450,6 +450,28 @@ To                         Action      From
 (inactif) ; sur **Debian minimal** il faut d'abord `sudo apt install ufw`. Côté Red Hat (Rocky/RHEL),
 l'équivalent `firewalld` est souvent **actif par défaut**.
 
+### 5.6 La pile Netfilter : `nftables` sous `ufw`/`firewalld`, et quand écrire `nft` directement
+
+**La couche réelle, c'est le noyau.** Le filtrage se fait dans **Netfilter** (noyau Linux) ; `nftables` (`nft`) est le **langage/moteur** qui le programme (il a remplacé `iptables`). `ufw` et `firewalld` ne filtrent rien eux-mêmes : ce sont des **frontends** qui traduisent tes commandes en règles `nftables`.
+```
+toi → ufw / firewalld  (frontend)  →  nftables (nft)  →  Netfilter (noyau) = le filtrage réel
+```
+
+**La règle générale : garder le frontend par défaut de la distro** (`ufw` sur Debian/Ubuntu, `firewalld` sur RHEL). Écrire du `nft` **directement** se justifie dans quelques cas :
+- **serveur minimaliste / conteneur** où l'on ne veut **aucun démon** supplémentaire ;
+- **ruleset versionné en Git** et déployé par **Ansible** ou un script (*infrastructure as code*) ;
+- **règles avancées** que les frontends exposent mal : `maps`, priorités de **hooks**, filtrage par **intervalle** ;
+- **appliance / passerelle** où tu maîtrises **tout** le trafic.
+
+> ⚠️ **Ne jamais mélanger `nft` direct ET un frontend sur la même machine.** `ufw` et `firewalld` écrivent **leurs propres** tables et chaînes dans Netfilter. Si tu ajoutes des règles `nft` à la main **en plus** d'un frontend actif, les deux se **contredisent silencieusement** (ordre des chaînes, priorités) → comportement imprévisible et très dur à déboguer. **Choisir l'un ou l'autre**, pas les deux.
+
+Commandes utiles pour inspecter la couche réelle (quel que soit le frontend) :
+```bash
+sudo nft list ruleset        # voir TOUTES les règles réellement chargées dans Netfilter
+sudo nft list tables         # les tables présentes (inet filter, ip filter, les tables ufw/firewalld…)
+```
+> Pratique : même en utilisant `ufw`, `nft list ruleset` montre ce que ufw a **réellement** généré — utile pour comprendre ou déboguer une règle.
+
 ---
 
 ## 6. Accéder en SSH à une VM VirtualBox (NAT) + piège WSL
@@ -2350,10 +2372,13 @@ signalé à part). URL vérifiées lors de la rédaction de chaque section.
 - Ubuntu — autoinstall (installation automatisée) — https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html
 - cloud-init — documentation officielle — https://cloudinit.readthedocs.io/
 
-### Pare-feu (ufw / firewalld)
+### Pare-feu (ufw / firewalld / nftables)
 - ufw (manuel Ubuntu) — https://manpages.ubuntu.com/manpages/noble/en/man8/ufw.8.html
 - UFW — doc communautaire Ubuntu — https://help.ubuntu.com/community/UFW
 - firewalld (équivalent Red Hat) — https://firewalld.org/documentation/
+- nftables — wiki officiel — https://wiki.nftables.org/
+- nft (manuel) — https://man7.org/linux/man-pages/man8/nft.8.html
+- Netfilter — projet — https://www.netfilter.org/
 
 ### systemd, utilisateurs & permissions
 - systemctl (manuel) — https://www.freedesktop.org/software/systemd/man/latest/systemctl.html
