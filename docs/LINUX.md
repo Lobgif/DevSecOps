@@ -39,6 +39,7 @@ Les sujets **Docker/conteneurs, CI/CD, cloud et transversaux** restent dans [`De
 23. udev : nommage des périphériques & règles
 24. LLDAP : annuaire LDAP léger (Ubuntu + équivalents AlmaLinux)
 25. SSSD : authentifier des utilisateurs Linux sur LLDAP en LDAPS (client AlmaLinux)
+26. SELinux : durcissement (contextes, booléens, ports, dépannage)
 
 ---
 
@@ -2332,6 +2333,118 @@ sudo sss_cache -E && sudo systemctl restart sssd
 
 ---
 
+## 26. SELinux : durcissement (contextes, booléens, ports, dépannage)
+
+**Date :** 2026-12-09  ·  **Guide suivi :** Stéphane Robert — *Durcissement SELinux* (+ man RHEL).
+Consolide les gestes SELinux déjà croisés : `restorecon` sur les certs LLDAP (§24.4) et `semanage port … 6360` côté SSSD (§25.9).
+
+### 26.1 MAC vs DAC : pourquoi SELinux
+
+- **DAC** (*Discretionary Access Control*) = les permissions Unix classiques (`rwx`, propriétaire/groupe). Un processus hérite des droits de l'utilisateur qui le lance → si un service compromis tourne en root, il peut **tout** faire.
+- **MAC** (*Mandatory Access Control*) = SELinux, intégré au noyau. **Chaque** processus et **chaque** fichier porte une **étiquette** ; une **politique** décide de ce qui est permis — **même pour root**. SELinux agit comme un « garde du corps » : un serveur web peut lire ses pages mais **pas** `/etc/shadow`, même si les permissions Unix l'autorisaient.
+- SELinux **s'ajoute** au DAC (il ne le remplace pas) : une action doit passer **les deux**. Défense en profondeur.
+
+### 26.2 Les 3 modes
+
+| Mode | Comportement | Voir / activer |
+|---|---|---|
+| **Enforcing** | applique **et** journalise les refus | `getenforce` → `Enforcing` ; `sudo setenforce 1` |
+| **Permissive** | **journalise sans bloquer** (idéal pour diagnostiquer) | `sudo setenforce 0` ; `getenforce` → `Permissive` |
+| **Disabled** | ni contrôle ni journal — **à proscrire** | voir piège ci-dessous |
+
+- `setenforce` = **temporaire** (perdu au reboot). Pour **persister** : `/etc/selinux/config` → `SELINUX=enforcing` (pas d'espace autour du `=`, sinon la ligne est ignorée) + `SELINUXTYPE=targeted`.
+- État complet : `sestatus`.
+- ⚠️ **Piège RHEL 9/10** : `SELINUX=disabled` dans ce fichier **ne désactive plus** vraiment SELinux (il démarre actif mais sans politique). Pour réellement désactiver (déconseillé) : `sudo grubby --update-kernel ALL --args selinux=0`.
+- ⚠️ Repasser de **disabled → enforcing** exige un **relabel complet** : `sudo touch /.autorelabel && sudo reboot`.
+- **Bonne pratique** : en cas de blocage, **passer en permissive**, analyser les logs, corriger proprement, **puis** revenir en enforcing. Ne **jamais** désactiver SELinux pour « régler » un souci.
+
+### 26.3 Anatomie d'un contexte
+
+Format : **`utilisateur:rôle:type:niveau`** — ex. `system_u:object_r:httpd_sys_content_t:s0`.
+
+| Champ | Exemple | Rôle |
+|---|---|---|
+| utilisateur SELinux | `system_u`, `unconfined_u` | ≠ l'utilisateur Unix |
+| rôle | `object_r` (fichiers), `system_r` (process) | RBAC |
+| **type** | `httpd_sys_content_t`, `httpd_t` | **le champ qui compte** (*type enforcement*) |
+| niveau | `s0` | surtout en MLS |
+
+Le cœur de la politique *targeted* = le **type** : un process de type `httpd_t` peut lire les fichiers `httpd_sys_content_t`, **pas** `user_home_t`. Voir les contextes :
+```bash
+ls -Z /var/www/html        # contexte des fichiers
+ps -eZ | grep httpd        # contexte des processus
+id -Z                      # contexte de ma session
+```
+
+### 26.4 Étiqueter des fichiers : `chcon` vs `semanage fcontext`
+
+- **`chcon` = temporaire** (pour tester) :
+  ```bash
+  sudo chcon -t httpd_sys_content_t /opt/site/index.html
+  ```
+  ⚠️ **Piège** : `chcon` n'écrit **pas** dans la base des contextes → au prochain `restorecon` ou relabel, le changement **saute**.
+- **`semanage fcontext` = persistant** (la bonne méthode) : on **déclare la règle**, puis `restorecon` l'applique :
+  ```bash
+  sudo semanage fcontext -a -t httpd_sys_content_t "/opt/site(/.*)?"
+  sudo restorecon -Rv /opt/site
+  ```
+- **`restorecon`** remet le contexte **défini par la politique** (`-R` récursif, `-v` verbeux). C'est ce qu'on a fait sur `/etc/lldap/certs` en §24.4.
+- **`matchpathcon /opt/site`** affiche le contexte **attendu** pour un chemin.
+> Piège de chemin : un dossier créé sous `/opt` prend `usr_t` (pas `default_t`) ; `default_t` ne vise que les chemins qu'**aucune** règle ne couvre.
+
+### 26.5 Booléens : activer un comportement sans écrire de politique
+
+Les **booléens** = interrupteurs prédéfinis de la politique (ex. « le serveur web a-t-il le droit de sortir sur le réseau ? »).
+```bash
+getsebool -a                                   # lister tous les booléens
+getsebool httpd_can_network_connect            # voir un booléen
+sudo setsebool -P httpd_can_network_connect on # l'activer DURABLEMENT (-P = persistant)
+```
+⚠️ Sans `-P`, le changement est perdu au reboot. Exemples utiles : `httpd_can_network_connect`, `samba_export_all_ro`, `nfs_export_all_rw`.
+
+### 26.6 Ports : autoriser un service sur un port non standard
+
+SELinux étiquette aussi les **ports**. Un service confiné ne peut écouter que sur les ports de **son type**. (C'est exactement le blocage SSSD/LDAPS de §25.9.)
+```bash
+semanage port -l | grep ldap          # voir les ports d'un type
+sudo semanage port -a -t ldap_port_t -p tcp 6360   # AJOUTER un port à un type
+sudo semanage port -m -t http_port_t -p tcp 8080   # MODIFIER (port deja attribue a un autre type)
+```
+- `http_port_t` couvre par défaut 80, 443, 8008, 8009, 8443… ; 8080 appartient à `http_cache_port_t` → d'où le `-m` pour le réattribuer.
+- ⚠️ **Piège** : `semanage port -a` sur un port **déjà défini** ne renvoie **plus** d'erreur (il bascule en *modify* : `Port tcp/… already defined, modifying instead`, code 0). **Vérifier avec `semanage port -l` avant** d'écrire.
+
+### 26.7 Dépannage (la vraie compétence SELinux)
+
+1. **Repérer le refus (AVC)** dans le journal d'audit :
+   ```bash
+   sudo ausearch -m avc --success no                     # tous les refus
+   sudo grep 'avc:  denied' /var/log/audit/audit.log | tail
+   ```
+   Un AVC type : `avc: denied { read } ... comm="httpd" ... tcontext=...:user_home_t:s0 tclass=file`.
+   > ⚠️ `ausearch -m avc -ts recent` peut dire `<no matches>` alors que les refus **sont** dans le fichier ; et `dmesg | grep denied` ne montre **rien** quand `auditd` tourne → se fier à `audit.log`.
+2. **Comprendre la cause** et voir si un **booléen** suffit :
+   ```bash
+   sudo ausearch -m avc --success no | audit2why
+   ```
+3. **Dernier recours** — générer un module de politique sur-mesure (après avoir tenté `restorecon`, `semanage fcontext`, les booléens) :
+   ```bash
+   sudo ausearch -m avc --success no | audit2allow -M mon_module
+   sudo semodule -i mon_module.pp
+   ```
+   ⚠️ **Lire le `.te` généré avant de l'installer** : un module trop large peut ouvrir l'accès à des types système (`etc_t`, `usr_t`) et **annuler** le bénéfice de SELinux.
+- **Paquets** : `semanage`, `audit2allow`, `audit2why` viennent de **`policycoreutils-python-utils`** (pas dans le groupe *Core* → `sudo dnf install policycoreutils-python-utils`). `sealert` vient de `setroubleshoot-server` (absent d'une install minimale).
+
+### 26.8 Politiques, relabel, bonnes pratiques
+
+- **Types de politique** : **`targeted`** (défaut RHEL/Rocky/Alma — seules certaines applis sont confinées : httpd, sshd, postgresql…) vs **`mls`** (niveaux/catégories, très haute sécurité).
+- **Relabel complet** du système : `sudo touch /.autorelabel && sudo reboot` (réapplique tous les contextes au prochain boot).
+- **Recommandation ANSSI (R46)** : garder SELinux **activé en `targeted`** — ne pas le désactiver pour contourner un problème.
+- **Mémo des pièges** : `chcon` ne survit pas au relabel (préférer `semanage fcontext`+`restorecon`) ; `SELINUX=disabled` inopérant sur RHEL 9/10 ; `semanage port -a` ne signale plus les doublons ; ne pas se fier à `dmesg` avec `auditd` ; ne jamais installer un module `audit2allow` sans l'avoir lu.
+
+(voir aussi section 24.4/25.9 — SELinux en pratique (certs, ports) ; section 5 pare-feu ; section 21 Samba — contexte `samba_share_t`)
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
@@ -2408,6 +2521,13 @@ signalé à part). URL vérifiées lors de la rédaction de chaque section.
 - Dépôt OBS (paquets, home:Masgalor:LLDAP) — https://software.opensuse.org/download/package?package=lldap&project=home%3AMasgalor%3ALLDAP
 - mkcert (CA de développement locale) — https://github.com/FiloSottile/mkcert
 - ldapsearch (manuel) — https://man7.org/linux/man-pages/man1/ldapsearch.1.html
+
+### SELinux
+- Stéphane Robert — Durcissement SELinux (guide suivi) — https://www.stephane-robert.info/docs/securiser/durcissement/selinux/
+- Red Hat — Using SELinux — https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/using_selinux/index
+- SELinux Project — wiki — https://github.com/SELinuxProject/selinux/wiki
+- semanage (manuel) — https://man7.org/linux/man-pages/man8/semanage.8.html
+- audit2allow (manuel) — https://man7.org/linux/man-pages/man1/audit2allow.1.html
 
 ### SSSD (client LDAP)
 - Stéphane Robert — Authentifier avec LDAP et SSSD (guide suivi) — https://www.stephane-robert.info/docs/admin-serveurs/linux/securiser/authentifier-ldap-sssd/
