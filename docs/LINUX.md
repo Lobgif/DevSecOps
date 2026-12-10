@@ -41,6 +41,7 @@ Les sujets **Docker/conteneurs, CI/CD, cloud et transversaux** restent dans [`De
 25. SSSD : authentifier des utilisateurs Linux sur LLDAP en LDAPS (client AlmaLinux)
 26. SELinux : durcissement (contextes, booléens, ports, dépannage)
 27. Durcissement du noyau avec `sysctl` (réseau, noyau, fichiers)
+28. NAT et port forwarding avec `nftables`
 
 ---
 
@@ -2495,6 +2496,8 @@ Les fichiers de `/etc/sysctl.d/` sont appliqués **par ordre de nom**, et **le d
 | `net.core.bpf_jit_harden` | `2` | durcit le JIT eBPF (surface d'escalade) |
 | `kernel.kexec_load_disabled` | `1` | interdit de charger un autre noyau à chaud (anti-rootkit / bypass Secure Boot) |
 
+> **Observer `kptr_restrict` en action** : `head -2 /proc/kallsyms` liste des symboles noyau avec leurs adresses. Avec `=2`, les adresses sont **masquées à `0000000000000000`** (root compris) → pas de fuite exploitable (protège le KASLR). `=1` masque pour les non-root seulement ; `=0` montre les vraies adresses.
+
 ### 27.5 Fichiers — attaques par liens / fuites
 
 | Clé | Valeur | Rôle |
@@ -2514,6 +2517,86 @@ done
 > **→ Renvoi projet capstone DevSecOps** : ce `99-hardening.conf` est typiquement **déployé par Ansible** (rôle « durcissement noyau », avec `sysctl --system` en *handler*) — à présenter comme *« kernel hardening CIS en IaC »*. Attention en conteneur/routeur/NAT : `ip_forward=0` **casse** le routage → le piloter par hôte.
 
 (voir aussi section 5 pare-feu/nftables ; section 4.7 montages durcis ; section 26 SELinux — autres briques du durcissement système)
+
+---
+
+## 28. NAT et port forwarding avec `nftables`
+
+**Date :** 2026-12-10  ·  **Guide suivi :** Stéphane Robert — *NAT & port forwarding*.
+Prolonge §5.6 (nftables = le moteur sous les frontends). Placeholders : LAN `10.0.0.0/24`, interface WAN `<WAN_IF>` (ex. `eth0`), hôte interne `10.0.0.2`, passerelle `<IP_PASSERELLE>`.
+
+### 28.1 Les notions
+
+Le **NAT** (*Network Address Translation*) réécrit adresses/ports au passage d'une **passerelle**. Le noyau suit chaque connexion (**conntrack**) pour réécrire aussi le **retour**.
+
+| Terme | Sens | Chaîne / hook |
+|---|---|---|
+| **SNAT / MASQUERADE** | réécrit l'**adresse source** pour **sortir** (partager une connexion) | `postrouting` |
+| **DNAT** | réécrit l'**adresse destination** pour **faire entrer** vers un service interne | `prerouting` |
+| **port forwarding** | un **DNAT** qui expose un service interne sur un port public | `prerouting` |
+
+> **MASQUERADE vs SNAT** : `masquerade` prend automatiquement l'IP de l'interface de sortie (idéal si l'IP WAN est **dynamique**) ; `snat to <ip>` est un poil plus efficace si l'IP est **fixe**.
+
+### 28.2 Prérequis : activer le routage
+
+Une passerelle **doit router** entre ses interfaces :
+```bash
+sudo sysctl -w net.ipv4.ip_forward=1                               # runtime
+echo "net.ipv4.ip_forward = 1" | sudo tee /etc/sysctl.d/99-routeur.conf   # persistant
+sudo sysctl --system
+ip -o -4 route show default        # trouver l'interface WAN (après "dev")
+```
+> ⚠️ **Tension avec le durcissement §27** : le hardening met `ip_forward=0`. Sur une **passerelle/routeur/NAT**, il faut `=1` → la valeur dépend du **rôle** de la machine. (Et attention à la précédence des fichiers `sysctl.d`, §27.2 : ici `99-routeur.conf` doit gagner.)
+
+### 28.3 MASQUERADE (partager une connexion sortante)
+
+```bash
+sudo nft add table ip nat
+sudo nft add chain ip nat postrouting '{ type nat hook postrouting priority 100 ; }'
+sudo nft add rule  ip nat postrouting ip saddr 10.0.0.0/24 oifname "<WAN_IF>" masquerade
+```
+Les machines du LAN `10.0.0.0/24` sortent désormais **avec l'IP de la passerelle**.
+
+### 28.4 DNAT / port forwarding (exposer un service interne)
+
+Rediriger le port public `8080` de la passerelle vers `10.0.0.2:80` :
+```bash
+sudo nft add chain ip nat prerouting '{ type nat hook prerouting priority -100 ; }'
+sudo nft add rule  ip nat prerouting iifname "<WAN_IF>" tcp dport 8080 dnat to 10.0.0.2:80
+sudo nft list table ip nat        # vérifier (priorités affichées : srcnat / dstnat)
+```
+
+### 28.5 Tester
+
+```bash
+# depuis l'hôte interne (la sortie NAT marche) :
+curl -sS -o /dev/null -w "HTTP %{http_code}\n" http://1.1.1.1      # attendu : HTTP 301
+# depuis un client externe (le port forwarding marche) :
+curl http://<IP_PASSERELLE>:8080/
+# voir les traductions suivies :
+sudo conntrack -L | grep 10.0.0.2       # (paquet conntrack-tools)
+```
+
+### 28.6 Rendre les règles persistantes
+
+`nft` en ligne de commande est **volatile** (perdu au reboot). On fige le ruleset dans le fichier lu par le service :
+```bash
+# Debian/Ubuntu : /etc/nftables.conf
+{ echo 'flush ruleset'; sudo nft list ruleset; } | sudo tee /etc/nftables.conf
+# RHEL/AlmaLinux : /etc/sysconfig/nftables.conf
+{ echo 'flush ruleset'; sudo nft list ruleset; } | sudo tee /etc/sysconfig/nftables.conf
+sudo systemctl enable --now nftables
+```
+> ⚠️ Sans `flush ruleset` en tête, recharger **duplique** les règles (`masquerade` passe de 1 à 2…). `nft list ruleset` exporte **aussi** les règles de firewalld/Docker si présents → voir §5.6 (ne pas mélanger frontends et nft direct). `systemctl cat nftables` montre quel fichier est lu.
+
+### 28.7 Pièges & sécurité
+
+- **Le DNAT ne filtre rien.** Prévoir une **chaîne `forward` (table filter)** qui n'accepte que les flux voulus + `ct state established,related`, politique `drop` par défaut, sinon tout traverse.
+- **Restreindre la source** d'un port forwarding : `iifname "<WAN_IF>" ip saddr <réseau_de_confiance> tcp dport 8080 dnat to …`.
+- **Piège n°1** : l'hôte interne (`10.0.0.2`) doit avoir **la passerelle comme route par défaut**, sinon le paquet de retour **contourne** la traduction → pas de réponse.
+- **Dépannage express** : routage KO → `ip_forward=1` ; masquerade sans effet → vérifier `oifname` via `ip route show default` ; DNAT sans réponse → route par défaut de l'hôte interne ; marche puis coupe → autoriser `established,related` dans `forward` ; règles perdues au reboot → bon fichier + `flush ruleset` + service `nftables` ; en cas de doute → `conntrack -L`.
+
+(voir aussi section 5.6 nftables/Netfilter ; section 6 redirection de port VirtualBox (NAT) ; section 27.2 précédence sysctl pour `ip_forward`)
 
 ---
 
@@ -2564,6 +2647,9 @@ signalé à part). URL vérifiées lors de la rédaction de chaque section.
 - nftables — wiki officiel — https://wiki.nftables.org/
 - nft (manuel) — https://man7.org/linux/man-pages/man8/nft.8.html
 - Netfilter — projet — https://www.netfilter.org/
+- Stéphane Robert — NAT & port forwarding (guide suivi §28) — https://www.stephane-robert.info/docs/securiser/reseaux/nat-port-forwarding/
+- nftables — wiki : Performing Network Address Translation (NAT) — https://wiki.nftables.org/wiki-nftables/index.php/Performing_Network_Address_Translation_(NAT)
+- conntrack-tools — https://conntrack-tools.netfilter.org/
 
 ### Durcissement noyau (sysctl)
 - Stéphane Robert — Durcissement sysctl (guide suivi) — https://www.stephane-robert.info/docs/securiser/durcissement/sysctl/
