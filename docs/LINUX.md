@@ -40,6 +40,7 @@ Les sujets **Docker/conteneurs, CI/CD, cloud et transversaux** restent dans [`De
 24. LLDAP : annuaire LDAP léger (Ubuntu + équivalents AlmaLinux)
 25. SSSD : authentifier des utilisateurs Linux sur LLDAP en LDAPS (client AlmaLinux)
 26. SELinux : durcissement (contextes, booléens, ports, dépannage)
+27. Durcissement du noyau avec `sysctl` (réseau, noyau, fichiers)
 
 ---
 
@@ -2445,6 +2446,77 @@ sudo semanage port -m -t http_port_t -p tcp 8080   # MODIFIER (port deja attribu
 
 ---
 
+## 27. Durcissement du noyau avec `sysctl` (réseau, noyau, fichiers)
+
+**Date :** 2026-12-10  ·  **Guide suivi :** Stéphane Robert — *Durcissement sysctl*.
+
+`sysctl` lit/écrit les **paramètres du noyau** exposés sous `/proc/sys/…`. `sysctl -n net.ipv4.ip_forward` et `cat /proc/sys/net/ipv4/ip_forward` lisent **la même valeur**. Un fichier `*.conf` dans `/etc/sysctl.d/` applique un jeu de réglages **au boot** = durcissement persistant (CIS / recommandations ANSSI).
+
+### 27.1 Les commandes
+
+```bash
+sysctl -n net.ipv4.ip_forward              # LIRE une valeur
+sudo sysctl -w net.ipv4.ip_forward=0       # écrire (RUNTIME seulement, perdu au reboot)
+sudo sysctl -p /etc/sysctl.d/99-hardening.conf   # appliquer UN fichier
+sudo sysctl --system                       # appliquer TOUS les fichiers, dans l'ordre de precedence (= boot)
+```
+Persistance = déposer le `.conf` dans `/etc/sysctl.d/` (il sera rechargé à chaque démarrage).
+
+### 27.2 ⚠️ L'ordre des fichiers gagne (piège vécu)
+
+Les fichiers de `/etc/sysctl.d/` sont appliqués **par ordre de nom**, et **le dernier qui écrit une clé gagne**. Exemple réel : `99-hardening.conf` (**h**) est appliqué **avant** `99-ip-forward.conf` (**i**). Si le hardening met `net.ipv4.ip_forward = 0` mais que `99-ip-forward.conf` le remet à `1`, **la valeur finale est `1`** (vérifier avec `sysctl -n net.ipv4.ip_forward` après `sysctl --system`).
+> **Règle** : pour qu'un réglage « gagne », son fichier doit trier **après** les autres (ex. `99-zz-hardening.conf`), ou il faut **supprimer la ligne concurrente**. `sysctl -p <un fichier>` ne reflète pas la précédence du boot — toujours valider avec `sysctl --system` puis `sysctl -n <clé>`.
+
+### 27.3 Réseau — anti-spoofing / anti-MITM / anti-DoS
+
+| Clé | Valeur durcie | Rôle |
+|---|---|---|
+| `net.ipv4.conf.all.rp_filter` | `1` | *reverse path filtering* : jette les paquets dont l'IP source ne colle pas à la route → **anti-spoofing** |
+| `net.ipv4.conf.all.accept_redirects` / `secure_redirects` | `0` | ignore les **redirections ICMP** (détournement de routage → MITM) |
+| `net.ipv4.conf.all.send_redirects` | `0` | n'en émet pas (pertinent seulement si routeur) |
+| `net.ipv4.conf.all.accept_source_route` | `0` | refuse le *source routing* (contourne le filtrage) |
+| `net.ipv4.conf.all.log_martians` | `1` | journalise les paquets « martiens » (source impossible) → détection |
+| `net.ipv4.icmp_echo_ignore_broadcasts` | `1` | ignore les ping broadcast → **anti-amplification (Smurf)** |
+| `net.ipv4.icmp_ignore_bogus_error_responses` | `1` | ignore les réponses ICMP d'erreur malformées |
+| `net.ipv4.tcp_syncookies` | `1` | **SYN cookies** → résiste au SYN flood |
+| `net.ipv4.tcp_rfc1337` | `1` | protège contre le *TIME_WAIT assassination* |
+| `net.ipv6.conf.all.accept_ra` | `0` | n'accepte pas les *Router Advertisements* IPv6 (routeur pirate) |
+| `net.ipv4.ip_forward` | `0` | la machine ne **route pas** entre interfaces (sauf routeur/NAT voulu) |
+
+### 27.4 Noyau — anti-exploitation
+
+| Clé | Valeur | Rôle |
+|---|---|---|
+| `kernel.kptr_restrict` | `2` | masque les adresses noyau dans `/proc` → casse les exploits |
+| `kernel.dmesg_restrict` | `1` | seul root lit `dmesg` (fuite d'infos noyau) |
+| `kernel.randomize_va_space` | `2` | **ASLR complet** (randomise la mémoire) |
+| `kernel.yama.ptrace_scope` | `1` | limite `ptrace` → un process ne peut plus inspecter/injecter dans un autre (vol de secrets en mémoire) |
+| `kernel.unprivileged_bpf_disabled` | `2` | bloque l'eBPF non privilégié |
+| `net.core.bpf_jit_harden` | `2` | durcit le JIT eBPF (surface d'escalade) |
+| `kernel.kexec_load_disabled` | `1` | interdit de charger un autre noyau à chaud (anti-rootkit / bypass Secure Boot) |
+
+### 27.5 Fichiers — attaques par liens / fuites
+
+| Clé | Valeur | Rôle |
+|---|---|---|
+| `fs.protected_hardlinks` / `protected_symlinks` | `1` | bloque les attaques par liens dans `/tmp` (piéger un process privilégié) |
+| `fs.protected_fifos` / `protected_regular` | `2` | idem pour FIFO / fichiers dans les dossiers *world-writable* (sticky) |
+| `fs.suid_dumpable` | `0` | pas de core dump pour les binaires SUID (sinon fuite de secrets mémoire) |
+
+### 27.6 Vérifier avant/après + le renvoi capstone
+
+```bash
+for k in net.ipv4.ip_forward net.ipv4.conf.all.rp_filter kernel.kptr_restrict \
+         kernel.yama.ptrace_scope net.ipv4.tcp_syncookies ; do
+  printf '%s = %s\n' "$k" "$(sysctl -n "$k")"
+done
+```
+> **→ Renvoi projet capstone DevSecOps** : ce `99-hardening.conf` est typiquement **déployé par Ansible** (rôle « durcissement noyau », avec `sysctl --system` en *handler*) — à présenter comme *« kernel hardening CIS en IaC »*. Attention en conteneur/routeur/NAT : `ip_forward=0` **casse** le routage → le piloter par hôte.
+
+(voir aussi section 5 pare-feu/nftables ; section 4.7 montages durcis ; section 26 SELinux — autres briques du durcissement système)
+
+---
+
 <!-- Ajouter les nouvelles entrées au-dessus de cette ligne, en suivant le même format. -->
 
 ## Ressources
@@ -2492,6 +2564,13 @@ signalé à part). URL vérifiées lors de la rédaction de chaque section.
 - nftables — wiki officiel — https://wiki.nftables.org/
 - nft (manuel) — https://man7.org/linux/man-pages/man8/nft.8.html
 - Netfilter — projet — https://www.netfilter.org/
+
+### Durcissement noyau (sysctl)
+- Stéphane Robert — Durcissement sysctl (guide suivi) — https://www.stephane-robert.info/docs/securiser/durcissement/sysctl/
+- sysctl (manuel) — https://man7.org/linux/man-pages/man8/sysctl.8.html
+- sysctl.d (précédence des fichiers) — https://man7.org/linux/man-pages/man5/sysctl.d.5.html
+- Kernel — paramètres réseau (`ip-sysctl`) — https://docs.kernel.org/networking/ip-sysctl.html
+- ANSSI — recommandations de configuration d'un système GNU/Linux — https://cyber.gouv.fr/publications/recommandations-de-securite-relatives-un-systeme-gnulinux
 
 ### systemd, utilisateurs & permissions
 - systemctl (manuel) — https://www.freedesktop.org/software/systemd/man/latest/systemctl.html
