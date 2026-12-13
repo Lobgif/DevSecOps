@@ -42,6 +42,7 @@ Les sujets **Docker/conteneurs, CI/CD, cloud et transversaux** restent dans [`De
 26. SELinux : durcissement (contextes, booléens, ports, dépannage)
 27. Durcissement du noyau avec `sysctl` (réseau, noyau, fichiers)
 28. NAT et port forwarding avec `nftables`
+29. Mettre un service en production : tout doit revenir au reboot (checklist)
 
 ---
 
@@ -2617,6 +2618,60 @@ sudo systemctl enable --now nftables
 - **Dépannage express** : routage KO → `ip_forward=1` ; masquerade sans effet → vérifier `oifname` via `ip route show default` ; DNAT sans réponse → route par défaut de l'hôte interne ; marche puis coupe → autoriser `established,related` dans `forward` ; règles perdues au reboot → bon fichier + `flush ruleset` + service `nftables` ; en cas de doute → `conntrack -L`.
 
 (voir aussi section 5.6 nftables/Netfilter ; section 6 redirection de port VirtualBox (NAT) ; section 27.2 précédence sysctl pour `ip_forward`)
+
+---
+
+## 29. Mettre un service en production : **tout doit revenir au reboot** (checklist)
+
+**Date :** 2026-12-14. Synthèse d'un capstone RHCSA (servir une appli sur un port, sous compte dédié, SELinux enforcing, sauvegarde planifiée). **Le principe** : une mise en production se juge sur **ce qui revient tout seul après un redémarrage**. Un service qui marche « maintenant » mais pas après reboot **n'est pas** en production.
+
+### 29.1 Les 4 omissions classiques (invisibles sauf au reboot)
+
+| Omission | Symptôme au reboot | Ce qu'il fallait faire |
+|---|---|---|
+| montage absent de `/etc/fstab` | le contenu a disparu | ligne fstab **par UUID** (+ `nofail`) |
+| service jamais `enabled` | le service ne démarre pas | `systemctl enable --now <svc>` |
+| règle pare-feu sans `--permanent` | le port est refermé | `firewall-cmd --permanent … && --reload` |
+| étiquette SELinux posée avec `chcon` | `bind`/accès refusé | `semanage fcontext … && restorecon` (§26) |
+
+### 29.2 Le 5ᵉ piège : l'**ordre de démarrage** (service avant son volume)
+
+Un service dont le contenu vit sur un volume monté peut démarrer **avant** que ce volume soit monté → `WorkingDirectory` ou fichiers introuvables → échec → le client obtient **000**. `nofail` **n'aide pas** ici (il concerne le boot, pas l'ordre des units).
+➡️ Dans l'unité `[Unit]` :
+```ini
+RequiresMountsFor=/srv/<app>
+```
+systemd monte alors le volume **avant** de lancer le service. (Alternative explicite : `After=srv-<app>.mount`.)
+
+### 29.3 La checklist complète
+
+| Brique | Commande de contrôle | Doit afficher |
+|---|---|---|
+| **Montage** persistant | `findmnt /srv/<app>` ; `mount -a` | monté ; aucune erreur |
+| fstab par UUID | `grep <app> /etc/fstab` | `UUID=… /srv/<app> xfs defaults,nofail…` |
+| **Service** sous compte dédié | `systemctl show <svc> -p User` ; `ps -o user= -p $(systemctl show -p MainPID --value <svc>)` | le compte de service (pas `root`) |
+| compte de service correct | `getent passwd <svc>` | UID système, shell `/usr/sbin/nologin` |
+| service persistant | `systemctl is-enabled <svc>` ; `is-active` | `enabled` ; `active` |
+| écoute réseau | `ss -tlnp \| grep <port>` | `0.0.0.0:<port>` (pas `127.0.0.1`) |
+| ordre vs montage | `systemctl show <svc> -p After -p RequiresMountsFor` | contient `/srv/<app>` |
+| **Timer** (sauvegarde) | `systemctl is-enabled <svc>.timer` ; `list-timers` | `enabled` + prochain/dernier déclenchement |
+| a déjà produit une archive | `systemctl start <svc>.service` ; `ls -lh <dossier_archive>` | une archive existe |
+| **Pare-feu** permanent | `firewall-cmd --list-ports` | `<port>/tcp` |
+| **SELinux** durable | `getenforce` ; `semanage port -l \| grep <port>` ; `ls -Z /srv/<app>` | `Enforcing` ; port étiqueté ; contexte attendu |
+| **Journal** persistant | `ls -d /var/log/journal` | existe (sinon journald = mémoire, perdu au reboot) |
+
+### 29.4 La seule vraie validation
+
+```bash
+sudo reboot
+# puis, depuis le CLIENT, re-tester le service réel :
+curl -s -o /dev/null -w "HTTP %{http_code}\n" http://<serveur>:<port>/
+```
+Si la page revient **sans intervention**, les 5 briques (montage, service, ordre, pare-feu, SELinux) sont bonnes. Sinon → `systemctl --failed`, `journalctl -u <svc> -b`, `findmnt`, `getenforce`.
+
+> Pièges connexes vus pendant ce capstone : `python3 -m http.server` **sans port = 8000** (voir §1.6) ; `sshd_config.d` = **1ʳᵉ valeur gagne** (§1.6) vs `sysctl.d` = **dernier fichier gagne** (§27.2) ; port 8080 non standard ⇒ `semanage port` obligatoire sous SELinux (§26).
+
+(voir aussi section 26 SELinux ; section 1.6 durcir sshd ; section 27 sysctl — autres briques d'une mise en production durcie)
 
 ---
 
