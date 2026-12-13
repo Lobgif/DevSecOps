@@ -112,6 +112,26 @@ Voir [[docs-two-journals]] et la section 19 : WSL et Git Bash ont des `~/.ssh/` 
 `gh` n'est pas installé dans WSL (il l'est côté Windows) → on peut appeler `gh.exe`
 depuis WSL, ou installer `gh` via le dépôt officiel.
 
+### 1.6 Durcir le serveur sshd : `sshd_config.d` (ordre lexical, **1ʳᵉ valeur gagne**) et `sshd -T`
+
+Durcissement minimal attendu (ex. RHCSA/CIS) :
+```
+PermitRootLogin no
+PasswordAuthentication no
+```
+
+⚠️ **Piège vécu (capstone AlmaLinux).** Sur un serveur récent, `/etc/ssh/sshd_config` se termine par `Include /etc/ssh/sshd_config.d/*.conf`. Les fichiers y sont lus par **ordre lexical** (`00-…` avant `99-…`) et, pour la plupart des directives, **sshd garde la PREMIÈRE valeur lue** (les suivantes sont ignorées). Donc écrire un `99-hardening.conf` avec `PermitRootLogin no` **ne s'applique pas** si un `00-…conf` lu avant contient déjà `PermitRootLogin yes`.
+
+| À faire | Pourquoi |
+|---|---|
+| `sudo sshd -T \| grep -Ei 'permitrootlogin\|passwordauthentication'` | **seule source de vérité** : config **effective**, pas le fichier qu'on vient d'écrire |
+| `grep -r 'PermitRootLogin\|PasswordAuthentication' /etc/ssh/` | repérer **qui** fixe la valeur en premier (le fichier au numéro le plus bas) |
+| corriger **dans le fichier prioritaire** (le `00-…`) ou renommer le sien pour qu'il **passe avant** | la 1ʳᵉ valeur gagne |
+| `sudo systemctl restart sshd` puis re-`sshd -T` | valider après coup |
+
+> 🔁 **Contraste à mémoriser** : `sshd_config.d` = **PREMIÈRE valeur gagne** ; `sysctl.d` = **DERNIER fichier gagne** (§27.2). Deux logiques **opposées** — ne pas les confondre.
+> Vérifier aussi l'écoute réseau d'un service : un `python3 -m http.server` **sans port écoute sur 8000** (défaut), pas 8080 → toujours contrôler avec `ss -tlnp`. Pour un port non standard sous SELinux enforcing : `semanage port -m -t http_port_t -p tcp 8080` (§26), sinon le `bind` échoue avec une erreur de « permissions » trompeuse.
+
 ---
 
 ## 2. La chaîne de démarrage Linux (7 étapes) + noyau installé ≠ actif
