@@ -2669,7 +2669,12 @@ curl -s -o /dev/null -w "HTTP %{http_code}\n" http://<serveur>:<port>/
 ```
 Si la page revient **sans intervention**, les 5 briques (montage, service, ordre, pare-feu, SELinux) sont bonnes. Sinon → `systemctl --failed`, `journalctl -u <svc> -b`, `findmnt`, `getenforce`.
 
-> Pièges connexes vus pendant ce capstone : `python3 -m http.server` **sans port = 8000** (voir §1.6) ; `sshd_config.d` = **1ʳᵉ valeur gagne** (§1.6) vs `sysctl.d` = **dernier fichier gagne** (§27.2) ; port 8080 non standard ⇒ `semanage port` obligatoire sous SELinux (§26).
+### 29.5 Deux pièges d'écriture de fichiers (vécus — coûtent cher)
+
+- **`ExecStart` d'un script → `status=203/EXEC` « Exec format error ».** Le script n'a **pas de shebang**. systemd l'exécute par `execve()`, qui exige une 1ʳᵉ ligne `#!/bin/bash` ; lancé à la main par bash ça « marche » (bash devine) mais **systemd échoue**. → toujours `#!/bin/bash` en 1ʳᵉ ligne + `chmod +x` ; contrôler `head -1 <script>`.
+- **Unit corrompu par un copier-coller.** Un heredoc (`tee << 'EOF'`) collé dans un SSH qui rame arrive **entrelacé** → lignes fusionnées (`User=cotisationy=/srv/...`). Conséquences silencieuses : `User=` cassé → le service retombe **sous root** ; `ExecStart` cassé → service `inactive` au boot. → préférer **`sudoedit`** à un heredoc collé, et **toujours relire l'unité** avec `systemctl cat <svc>` + `systemctl show <svc> -p User` **avant** de conclure.
+
+> Autres pièges du capstone : `python3 -m http.server` **sans port = 8000** (voir §1.6) ; `sshd_config.d` = **1ʳᵉ valeur gagne** (§1.6) vs `sysctl.d` = **dernier fichier gagne** (§27.2) ; port 8080 non standard ⇒ `semanage port` obligatoire sous SELinux (§26).
 
 (voir aussi section 26 SELinux ; section 1.6 durcir sshd ; section 27 sysctl — autres briques d'une mise en production durcie)
 
